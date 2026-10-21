@@ -1,6 +1,7 @@
 services:
   watchtower:
-    image: containrrr/watchtower:${WATCHTOWER_VERSION:-latest}
+    image: nickfedor/watchtower:latest
+    #image: containrrr/watchtower:${WATCHTOWER_VERSION:-latest}
     container_name: ${WATCHTOWER_CONTAINER_NAME:-watchtower}
     restart: ${RESTART_POLICY:-unless-stopped}
     env_file:
@@ -11,7 +12,7 @@ services:
       - WATCHTOWER_SCHEDULE=${SCHEDULE:-0 0 5 * * *}
       - TZ=${TIMEZONE:-Europe/Berlin}
       - WATCHTOWER_CLEANUP=${WATCHTOWER_CLEANUP:-true}
-      - WATCHTOWER_ROLLING_RESTART=${WATCHTOWER_ROLLING_RESTART:-true}
+      - WATCHTOWER_ROLLING_RESTART=${WATCHTOWER_ROLLING_RESTART:-false}
     # logging:
     #   driver: "loki"
     #   options:
