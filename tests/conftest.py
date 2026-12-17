@@ -11,6 +11,7 @@ The suite has three layers:
 
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
 from pathlib import Path
@@ -18,6 +19,23 @@ from pathlib import Path
 import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
+
+# Fail-closed mode for CI: when set (see .github/workflows/tests.yml), a
+# missing Docker CLI or daemon aborts the whole session instead of silently
+# skipping the Docker-dependent tests. A runner that lost its Docker must
+# turn the pipeline red, never green.
+REQUIRE_DOCKER = os.environ.get("INFRASTRUCTURE_TESTS_REQUIRE_DOCKER") == "1"
+
+
+def require_or_skip(reason: str) -> None:
+    """Locally: skip. In fail-closed mode: abort the entire session."""
+    if REQUIRE_DOCKER:
+        pytest.exit(
+            f"FAIL-CLOSED: {reason}. INFRASTRUCTURE_TESTS_REQUIRE_DOCKER=1 "
+            "is set, Docker-dependent tests must not be skipped.",
+            returncode=1,
+        )
+    pytest.skip(reason)
 
 # Files that Docker Compose itself merges/ignores (see .gitignore).
 COMPOSE_IGNORED = ("docker-compose.override.yml",)
@@ -62,7 +80,7 @@ def compose_cmd() -> list[str]:
         result = run([standalone, "version"])
         if result.returncode == 0:
             return [standalone]
-    pytest.skip("docker compose is not available")
+    require_or_skip("docker compose is not available")
 
 
 @pytest.fixture(scope="session")
@@ -70,8 +88,8 @@ def docker_cmd() -> str:
     """Path to the docker binary with a reachable daemon."""
     docker = shutil.which("docker")
     if not docker:
-        pytest.skip("docker is not available")
+        require_or_skip("docker is not available")
     result = run([docker, "version", "--format", "{{.Server.Version}}"])
     if result.returncode != 0:
-        pytest.skip("docker daemon is not reachable")
+        require_or_skip("docker daemon is not reachable")
     return docker
