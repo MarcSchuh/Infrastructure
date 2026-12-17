@@ -12,14 +12,17 @@
 #   read from the container's own MYSQL_ROOT_PASSWORD variable (ROOT_PASSWORD
 #   from wordpress/.env) into a protected defaults file (umask 077) inside the
 #   DB container and passed to mariadb-dump via --defaults-extra-file. The
-#   file is removed again when the script exits.
+#   file is removed again when the script exits - also on failure or
+#   interruption (Ctrl-C / SIGTERM); its removal failure is fatal.
 # - mariadb-dump runs with --single-transaction (consistent InnoDB snapshot
 #   without table locks), --quick (rows are streamed instead of buffered) and
 #   --routines --triggers --events (everything the application owns).
-# - The backup is only kept if mariadb-dump succeeded AND the dump carries
-#   mariadb-dump's end marker ("Dump completed"). Incomplete artifacts are
-#   deleted and the script exits non-zero, so a failed dump can never be
-#   mistaken for a valid backup.
+# - The dump is staged in a unique temporary file on the same filesystem as
+#   the final backup and only renamed (published) after mariadb-dump
+#   succeeded AND the dump ends with mariadb-dump's end marker ("Dump
+#   completed on ..."). An interrupted or truncated dump therefore can never
+#   be mistaken for a valid backup: no artifact is left behind and the script
+#   exits non-zero.
 #
 # Restore procedure: see README.md ("WordPress Setup" -> Maintenance).
 
@@ -34,15 +37,33 @@ die() {
     exit 1
 }
 
+backup_file=""
+stage_file=""
+
 cleanup() {
-    docker exec "$DB_CONTAINER" rm -f "$CRED_FILE" 2>/dev/null || true
+    status=$?
+    trap - EXIT INT TERM
+    if [ -n "$stage_file" ]; then
+        rm -f "$stage_file"
+    fi
+    if ! docker exec "$DB_CONTAINER" rm -f "$CRED_FILE" 2>/dev/null; then
+        echo "ERROR: could not remove $CRED_FILE from $DB_CONTAINER - remove it manually" >&2
+        [ "$status" -eq 0 ] && status=1
+    fi
+    exit "$status"
 }
 trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 command -v docker >/dev/null 2>&1 || die "docker is not installed"
 
 mkdir -p "$BACKUP_DIR"
-backup_file="$BACKUP_DIR/wordpress_db_backup_$(date +%Y-%m-%d_%H%M%S).sql"
+timestamp="$(date +%Y-%m-%d_%H%M%S)"
+backup_file="$BACKUP_DIR/wordpress_db_backup_$timestamp.sql"
+# Unique staging file next to the final backup (same filesystem, so the
+# publish step below is an atomic rename).
+stage_file="$BACKUP_DIR/.wordpress_db_backup_$timestamp.$$.part"
 umask 077
 
 # Build the credentials file inside the container from the container's own
@@ -63,16 +84,22 @@ if ! docker exec "$DB_CONTAINER" sh -c '
     exec mariadb-dump --defaults-extra-file=/var/tmp/mariadb-backup.cnf \
         --single-transaction --quick --routines --triggers --events \
         "$MYSQL_DATABASE"
-' > "$backup_file"; then
-    rm -f "$backup_file"
+' > "$stage_file"; then
     die "mariadb-dump failed - no backup was created"
 fi
 
-# A complete dump always ends with "-- Dump completed on ...". Without that
-# footer the dump was interrupted (e.g. full disk) and is not usable.
-if ! grep -q "Dump completed on" "$backup_file"; then
-    rm -f "$backup_file"
+# A complete dump always ends with the "-- Dump completed on ..." marker as
+# its last line. Anything else means the dump was interrupted (e.g. full
+# disk) and is not usable.
+if ! tail -n 1 "$stage_file" | grep -q "^-- Dump completed on"; then
     die "dump is incomplete (end marker missing) - no backup was created"
 fi
+
+# Publish atomically: the backup only appears under its final name once it
+# is complete and validated.
+if ! mv -f "$stage_file" "$backup_file"; then
+    die "could not publish the backup as $backup_file"
+fi
+stage_file=""
 
 echo "Backup OK: $backup_file ($(wc -c < "$backup_file") bytes)"

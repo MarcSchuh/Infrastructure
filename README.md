@@ -413,11 +413,15 @@ esac
 printf '[client]\nuser=root\npassword="%s"\n' "$MYSQL_ROOT_PASSWORD" > /var/tmp/restore.cnf
 EOF
 
-# Import the dump into the database configured for the container (DB_NAME).
-docker exec -i wordpress_db sh -c 'exec mariadb --defaults-extra-file=/var/tmp/restore.cnf "$MYSQL_DATABASE"' < wordpress_db_backup_<timestamp>.sql
-
-# Remove the credentials file again.
-docker exec wordpress_db rm -f /var/tmp/restore.cnf
+# Import the dump into the database configured for the container (DB_NAME)
+# and always remove the credentials file afterwards.
+if docker exec -i wordpress_db sh -c 'exec mariadb --defaults-extra-file=/var/tmp/restore.cnf "$MYSQL_DATABASE"' < wordpress_db_backup_YYYY-MM-DD_HHMMSS.sql; then
+  docker exec wordpress_db rm -f /var/tmp/restore.cnf
+  echo "Restore OK"
+else
+  docker exec wordpress_db rm -f /var/tmp/restore.cnf
+  echo "ERROR: restore failed" >&2
+fi
 ```
 
 ## Troubleshooting
@@ -628,11 +632,20 @@ docker restart nginx_reverse_proxy
     EOF
 
     # Import the dump into the database configured for the container (DB_NAME).
-    docker exec -i nextcloud_db sh -c 'exec mariadb --defaults-extra-file=/var/tmp/restore.cnf "$MYSQL_DATABASE"' < nextcloud_db_backup_<timestamp>.sql
-
-    # Remove the credentials file and let Nextcloud serve again.
-    docker exec nextcloud_db rm -f /var/tmp/restore.cnf
-    docker exec -u www-data nextcloud_app php occ maintenance:mode --off
+    # The credentials file is removed in both cases; Nextcloud only goes back
+    # online after a successful restore. If the import fails, Nextcloud stays
+    # in maintenance mode so no client works against a half-restored database
+    # - investigate, re-run the import (or restore another backup) and only
+    # then disable it manually:
+    #   docker exec -u www-data nextcloud_app php occ maintenance:mode --off
+    if docker exec -i nextcloud_db sh -c 'exec mariadb --defaults-extra-file=/var/tmp/restore.cnf "$MYSQL_DATABASE"' < nextcloud_db_backup_YYYY-MM-DD_HHMMSS.sql; then
+      docker exec nextcloud_db rm -f /var/tmp/restore.cnf
+      docker exec -u www-data nextcloud_app php occ maintenance:mode --off
+      echo "Restore OK"
+    else
+      docker exec nextcloud_db rm -f /var/tmp/restore.cnf
+      echo "ERROR: restore failed - Nextcloud remains in maintenance mode (see above)" >&2
+    fi
     ```
 
 ## Security
