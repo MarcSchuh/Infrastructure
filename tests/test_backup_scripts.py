@@ -64,12 +64,27 @@ def test_scripts_dump_with_consistent_mode_and_protected_credentials_file():
         assert PASSWORD_ARG_RE.search(text) is None, f"{stack}: password used as CLI argument"
 
 
+def test_scripts_stage_dumps_and_publish_atomically():
+    """The dump must never be written to the final backup path before it has
+    been validated: interrupted dumps would otherwise leave partial files
+    under normal backup names."""
+    for stack, script in SCRIPTS.items():
+        text = script.read_text()
+        assert 'stage_file="$BACKUP_DIR/.' in text, f"{stack}: dump not staged in a temp file"
+        assert ".part" in text, f"{stack}: staging file not marked as partial"
+        assert 'mv -f "$stage_file" "$backup_file"' in text, f"{stack}: no atomic publish"
+        assert 'rm -f "$stage_file"' in text, f"{stack}: staging file not cleaned up"
+        # the end marker must be checked as the LAST line of the dump
+        assert 'tail -n 1 "$stage_file" | grep -q "^-- Dump completed on"' in text
+
+
 def test_scripts_discard_incomplete_dumps_and_clean_up_credentials():
     for stack, script in SCRIPTS.items():
         text = script.read_text()
-        assert 'grep -q "Dump completed on"' in text, f"{stack}: dump not validated"
-        assert 'rm -f "$backup_file"' in text, f"{stack}: incomplete dump not removed"
+        assert "Dump completed on" in text, f"{stack}: dump not validated"
         assert "trap cleanup EXIT" in text, f"{stack}: credentials not cleaned up on exit"
+        assert "trap 'exit 130' INT" in text, f"{stack}: SIGINT not routed through cleanup"
+        assert "trap 'exit 143' TERM" in text, f"{stack}: SIGTERM not routed through cleanup"
         assert "rm -f \"$CRED_FILE\"" in text, f"{stack}: credentials file not removed"
 
 
@@ -81,6 +96,11 @@ def test_nextcloud_backup_guarantees_maintenance_mode_is_restored():
     # cannot leave Nextcloud in maintenance mode.
     cleanup_body = text.split("cleanup() {", 1)[1].split("\n}", 1)[0]
     assert "maintenance:mode --off" in cleanup_body
+    # Ownership must be recorded BEFORE the mode is switched on, so an
+    # interruption during the switch-on is still cleaned up.
+    assert text.index("we_enabled_maintenance=1") < text.index("occ maintenance:mode --on >/dev/null")
+    # A failing --off must be surfaced, not swallowed.
+    assert "could not disable Nextcloud maintenance mode" in cleanup_body
 
 
 def test_readme_uses_verified_dump_commands_and_no_password_arguments():
