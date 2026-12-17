@@ -165,8 +165,6 @@ networks:
   monitoring_network:
     name: monitoring_network
     driver: bridge
-  jitsi_network:
-    external: true
   nextcloud_network:
     external: true
 
