@@ -28,7 +28,10 @@ from pathlib import Path
 
 import pytest
 
-NGINX_IMAGE = "nginx:stable-alpine"
+# Pinned by digest so a mutated or re-pushed tag cannot change what the
+# tests validate. Matches the production default from proxy/env.example
+# (NGINX_VERSION=stable).
+NGINX_IMAGE = "nginx:stable@sha256:2ece2c0e9b7e6585b9877609bb3d843d8fd336abc61a05b5b11661e313fdc442"
 
 CERT_RE = re.compile(r"^\s*ssl_certificate\s+(\S+);", re.MULTILINE)
 CERT_KEY_RE = re.compile(r"^\s*ssl_certificate_key\s+(\S+);", re.MULTILINE)
