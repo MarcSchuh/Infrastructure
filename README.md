@@ -8,6 +8,23 @@ It aims to provide a lightweight introduction to these tools and demonstrate the
 > [!WARNING]
 > This repository is currently in beta status.
 
+## Tests
+
+The repository ships a test suite that validates the compose files and service configurations:
+
+* **Layer A (static checks, pure Python):** compose file naming conventions, network consistency (used ⊆ declared, no stale declarations), `env.example` coverage for every `${VAR}` reference, structural sanity (image/build present, `docker.sock` mounts read-only, healthchecks have a test command)
+* **Layer B (Docker CLI):** every compose file passes `docker compose config` with the environment assembled from the `env.example` templates
+* **Layer C (Docker daemon):** `nginx -t` for the shipped proxy configuration tree and for each service config individually, `promtool check config` for Prometheus, `loki -verify-config` for Loki
+
+To run the suite locally (Layers A and B need Python 3 and the Docker CLI, Layer C additionally needs a running Docker daemon):
+
+```bash
+python -m pip install pytest pyyaml
+python -m pytest tests/ -v
+```
+
+Tests that require unavailable tooling are skipped automatically. The same suite runs in CI on every PR and push to `main` (see `.github/workflows/tests.yml`).
+
 ## Overview
 This repository provides a comprehensive infrastructure setup using Docker Compose to deploy various services including:
 - Jitsi (Video Conferencing)
