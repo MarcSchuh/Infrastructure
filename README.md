@@ -387,13 +387,37 @@ docker restart nginx_reverse_proxy
 ## Maintenance
 
 1. Database backup:
+
+   Run the backup script from the `wordpress` folder (optionally set `BACKUP_DIR` to choose where the backup is written, default: current directory):
 ```bash
-docker exec wordpress_db mariadb -u root -p${ROOT_PASSWORD} ${DB_NAME} > backup.sql
+./backup_db.sh
 ```
 
+   The script creates a logical dump with `mariadb-dump` (`--single-transaction --quick --routines --triggers --events`, i.e. a consistent InnoDB snapshot without table locks, including routines, triggers and events) and writes it with mode 600 to `wordpress_db_backup_<timestamp>.sql`. The backup is only kept if `mariadb-dump` succeeded **and** the dump ends with mariadb-dump's `Dump completed on ...` footer; failed or interrupted dumps are deleted and the script exits non-zero.
+
+   Credentials never appear in shell history or the process list: `docker exec` inherits the container environment, so the script reads the root password from the container's own `MYSQL_ROOT_PASSWORD` variable (`ROOT_PASSWORD` from `wordpress/.env`) into a protected defaults file (`umask 077`) inside the `wordpress_db` container, passes it to `mariadb-dump` via `--defaults-extra-file` and deletes it afterwards.
+
+   Verify a backup before you rely on it by restoring it into a throwaway database: create one first (`CREATE DATABASE restore_test;` via the same `mariadb --defaults-extra-file=... -e` call shown above), import the dump with `"$MYSQL_DATABASE"` replaced by the throwaway name, check a few application tables and rows, then drop the throwaway database again.
+
 2. Restore from backup:
+
+   Restoring drops and recreates all tables of the database (`DB_NAME`), replacing its current content. Verify the dump first (`grep -c "Dump completed on" <backup>` must print `1`) and run the following commands as one block:
 ```bash
-docker exec -i wordpress_db mariadb -u root -p${ROOT_PASSWORD} ${DB_NAME} < backup.sql
+# Create a protected credentials file inside the container (same mechanism as the backup).
+docker exec -i wordpress_db sh <<'EOF'
+umask 077
+case "$MYSQL_ROOT_PASSWORD" in *\"*|*\\*)
+  echo "ERROR: ROOT_PASSWORD must not contain a double quote or backslash" >&2
+  exit 78
+esac
+printf '[client]\nuser=root\npassword="%s"\n' "$MYSQL_ROOT_PASSWORD" > /var/tmp/restore.cnf
+EOF
+
+# Import the dump into the database configured for the container (DB_NAME).
+docker exec -i wordpress_db sh -c 'exec mariadb --defaults-extra-file=/var/tmp/restore.cnf "$MYSQL_DATABASE"' < wordpress_db_backup_<timestamp>.sql
+
+# Remove the credentials file again.
+docker exec wordpress_db rm -f /var/tmp/restore.cnf
 ```
 
 ## Troubleshooting
@@ -574,20 +598,41 @@ docker restart nginx_reverse_proxy
     ``` 
 
 4. Database backup:
+
+    Run the backup script from the `nextcloud` folder (optionally set `BACKUP_DIR` to choose where the backup is written, default: current directory):
     ```bash
-    # Enable maintenance mode
-    docker exec -u www-data nextcloud_app php occ maintenance:mode --on
-
-    # Create database backup
-    docker exec nextcloud_db mariadb -u root -p${ROOT_PASSWORD} ${DB_NAME} > backup.sql
-
-    # Disable maintenance mode
-    docker exec -u www-data nextcloud_app php occ maintenance:mode --off
+    ./backup_db.sh
     ```
 
+    The script uses the same dump mode and credential handling as the WordPress backup (`mariadb-dump --single-transaction --quick --routines --triggers --events`, protected defaults file created inside the `nextcloud_db` container from its own environment - the root password never appears in shell history or the process list, see "WordPress Setup" -> "Maintenance").
+
+    In addition, it puts Nextcloud into maintenance mode for the duration of the dump so no session writes to the database mid-backup. An EXIT trap guarantees maintenance mode is switched off again afterwards - also when the dump fails or the script is interrupted (Ctrl-C/SIGTERM). Only if maintenance mode was already enabled before the backup does the script leave it enabled. (If the script is killed with SIGKILL, the trap cannot run; disable maintenance mode manually: `docker exec -u www-data nextcloud_app php occ maintenance:mode --off`.)
+
+    The backup is only kept if `mariadb-dump` succeeded **and** the dump ends with mariadb-dump's `Dump completed on ...` footer; failed or interrupted dumps are deleted and the script exits non-zero.
+
 5. Restore from backup:
+
+    Restoring drops and recreates all tables of the database (`DB_NAME`), replacing its current content. Put Nextcloud into maintenance mode first so no client writes to the half-restored database, then run the following commands as one block:
     ```bash
-    docker exec -i nextcloud_db mariadb -u root -p${ROOT_PASSWORD} ${DB_NAME} < backup.sql
+    # Block logins and writes during the restore.
+    docker exec -u www-data nextcloud_app php occ maintenance:mode --on
+
+    # Create a protected credentials file inside the container (same mechanism as the backup).
+    docker exec -i nextcloud_db sh <<'EOF'
+    umask 077
+    case "$MYSQL_ROOT_PASSWORD" in *\"*|*\\*)
+      echo "ERROR: ROOT_PASSWORD must not contain a double quote or backslash" >&2
+      exit 78
+    esac
+    printf '[client]\nuser=root\npassword="%s"\n' "$MYSQL_ROOT_PASSWORD" > /var/tmp/restore.cnf
+    EOF
+
+    # Import the dump into the database configured for the container (DB_NAME).
+    docker exec -i nextcloud_db sh -c 'exec mariadb --defaults-extra-file=/var/tmp/restore.cnf "$MYSQL_DATABASE"' < nextcloud_db_backup_<timestamp>.sql
+
+    # Remove the credentials file and let Nextcloud serve again.
+    docker exec nextcloud_db rm -f /var/tmp/restore.cnf
+    docker exec -u www-data nextcloud_app php occ maintenance:mode --off
     ```
 
 ## Security
@@ -614,11 +659,19 @@ docker restart nginx_reverse_proxy
    - If SSL doesn't work, check certificate paths and permissions
    - If background jobs fail, check cron container logs
    - If Redis connection fails, verify Redis password
-   - If database access fails, ensure proper permissions:
+   - If database access fails, ensure proper permissions (uses the same protected credentials file as the backup, so the root password never appears on the command line or in shell history):
      ```bash
-     # Grant all privileges to the Nextcloud user
-     docker exec nextcloud_db mariadb -u root -p${ROOT_PASSWORD} -e "GRANT ALL PRIVILEGES ON ${DB_NAME}.* TO '${DB_USER}'@'%';"
-     docker exec nextcloud_db mariadb -u root -p${ROOT_PASSWORD} -e "FLUSH PRIVILEGES;"
+     docker exec -i nextcloud_db sh <<'EOF'
+     umask 077
+     case "$MYSQL_ROOT_PASSWORD" in *\"*|*\\*)
+       echo "ERROR: ROOT_PASSWORD must not contain a double quote or backslash" >&2
+       exit 78
+     esac
+     printf '[client]\nuser=root\npassword="%s"\n' "$MYSQL_ROOT_PASSWORD" > /var/tmp/admin.cnf
+     mariadb --defaults-extra-file=/var/tmp/admin.cnf \
+       -e "GRANT ALL PRIVILEGES ON \`$MYSQL_DATABASE\`.* TO '$MYSQL_USER'@'%'; FLUSH PRIVILEGES;"
+     rm -f /var/tmp/admin.cnf
+     EOF
      ```
 
 ## Migration Notes

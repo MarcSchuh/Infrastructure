@@ -1,0 +1,99 @@
+"""Layer A: the documented database backup procedures must produce real
+dumps and must never expose credentials in command-line arguments.
+
+Regression guard for the P0 issue that replaced the non-functional
+``mariadb -p${ROOT_PASSWORD} ... > backup.sql`` examples: the interactive
+client never wrote a logical dump, failed dumps looked like valid backup
+files and the root password showed up in shell history and the process list.
+"""
+
+from __future__ import annotations
+
+import re
+import subprocess
+
+from conftest import REPO_ROOT
+
+README = REPO_ROOT / "README.md"
+SCRIPTS = {
+    "wordpress": REPO_ROOT / "wordpress" / "backup_db.sh",
+    "nextcloud": REPO_ROOT / "nextcloud" / "backup_db.sh",
+}
+
+# Password passed as a command-line argument, e.g. -p${ROOT_PASSWORD},
+# -p"$MYSQL_ROOT_PASSWORD" or -p'...'.
+PASSWORD_ARG_RE = re.compile(r"""-p(?:\$\{|\$[\"'(]|[\"'])""")
+
+DUMP_FLAGS = (
+    "--single-transaction",
+    "--quick",
+    "--routines",
+    "--triggers",
+    "--events",
+)
+
+
+def readme_section(stack: str) -> str:
+    text = README.read_text()
+    if stack == "wordpress":
+        start = text.index("# WordPress Setup")
+        end = text.index("# Nextcloud Setup")
+    else:
+        start = text.index("# Nextcloud Setup")
+        end = text.index("# Watchtower Setup")
+    return text[start:end]
+
+
+def test_backup_scripts_exist_executable_and_pass_posix_syntax_check():
+    for stack, script in SCRIPTS.items():
+        assert script.is_file(), f"{stack}: missing {script.relative_to(REPO_ROOT)}"
+        assert script.stat().st_mode & 0o111, f"{stack}: {script.name} is not executable"
+        assert script.read_text().splitlines()[0] == "#!/bin/sh", f"{stack}: bad shebang"
+        result = subprocess.run(["sh", "-n", str(script)], capture_output=True, text=True)
+        assert result.returncode == 0, f"{stack}: sh -n failed: {result.stderr}"
+
+
+def test_scripts_dump_with_consistent_mode_and_protected_credentials_file():
+    for stack, script in SCRIPTS.items():
+        text = script.read_text()
+        assert "mariadb-dump" in text, f"{stack}: no mariadb-dump invocation"
+        assert "--defaults-extra-file" in text, f"{stack}: credentials not passed via defaults file"
+        assert "umask 077" in text, f"{stack}: credentials file not protected"
+        for flag in DUMP_FLAGS:
+            assert flag in text, f"{stack}: dump mode missing {flag}"
+        assert PASSWORD_ARG_RE.search(text) is None, f"{stack}: password used as CLI argument"
+
+
+def test_scripts_discard_incomplete_dumps_and_clean_up_credentials():
+    for stack, script in SCRIPTS.items():
+        text = script.read_text()
+        assert 'grep -q "Dump completed on"' in text, f"{stack}: dump not validated"
+        assert 'rm -f "$backup_file"' in text, f"{stack}: incomplete dump not removed"
+        assert "trap cleanup EXIT" in text, f"{stack}: credentials not cleaned up on exit"
+        assert "rm -f \"$CRED_FILE\"" in text, f"{stack}: credentials file not removed"
+
+
+def test_nextcloud_backup_guarantees_maintenance_mode_is_restored():
+    text = SCRIPTS["nextcloud"].read_text()
+    assert "occ maintenance:mode --on" in text
+    assert "occ maintenance:mode --off" in text
+    # The --off call must live in the EXIT trap so failed/interrupted backups
+    # cannot leave Nextcloud in maintenance mode.
+    cleanup_body = text.split("cleanup() {", 1)[1].split("\n}", 1)[0]
+    assert "maintenance:mode --off" in cleanup_body
+
+
+def test_readme_uses_verified_dump_commands_and_no_password_arguments():
+    text = README.read_text()
+    assert PASSWORD_ARG_RE.search(text) is None, "README passes a password as CLI argument"
+    assert "mariadb -u root" not in text, "README still uses the interactive client as dump tool"
+    for stack in SCRIPTS:
+        section = readme_section(stack)
+        assert "./backup_db.sh" in section, f"{stack}: backup script not documented"
+        assert "mariadb-dump" in section, f"{stack}: dump command not documented"
+        assert "Dump completed on" in section, f"{stack}: dump validation not documented"
+        assert "--defaults-extra-file=" in section, f"{stack}: restore not documented"
+        assert f"{stack}_db_backup_" in section, f"{stack}: restore input not documented"
+    nextcloud = readme_section("nextcloud")
+    assert "maintenance:mode --on" in nextcloud
+    assert "maintenance:mode --off" in nextcloud
