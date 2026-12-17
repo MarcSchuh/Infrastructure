@@ -2,33 +2,30 @@ name: YAML Lint
 
 on:
   push:
-    paths:
-      - '**.yml'
-      - '**.yaml'
+    branches:
+      - main
   pull_request:
-    paths:
-      - '**.yml'
-      - '**.yaml'
 
 permissions:
   contents: read
 
 jobs:
   yaml-lint:
+    name: YAML Lint
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      
+
       - name: Set up Python
         uses: actions/setup-python@v7
         with:
           python-version: '3.x'
-          
+
       - name: Install yamllint
         run: |
           python -m pip install --upgrade pip
           pip install yamllint
-          
+
       - name: Run yamllint
         run: |
           yamllint .
