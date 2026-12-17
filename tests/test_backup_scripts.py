@@ -85,7 +85,11 @@ def test_scripts_discard_incomplete_dumps_and_clean_up_credentials():
         assert "trap cleanup EXIT" in text, f"{stack}: credentials not cleaned up on exit"
         assert "trap 'exit 130' INT" in text, f"{stack}: SIGINT not routed through cleanup"
         assert "trap 'exit 143' TERM" in text, f"{stack}: SIGTERM not routed through cleanup"
-        assert "rm -f \"$CRED_FILE\"" in text, f"{stack}: credentials file not removed"
+        assert 'rm -f "$CRED_FILE"' in text, f"{stack}: credentials file not removed"
+        # only remove the credentials file if this run actually created it
+        assert 'if [ "$cred_prepared" = 1 ]' in text, f"{stack}: missing cred_prepared guard"
+        # unique credentials file per run so parallel runs cannot clobber each other
+        assert 'CRED_FILE="/var/tmp/mariadb-backup.$$.cnf"' in text
 
 
 def test_nextcloud_backup_guarantees_maintenance_mode_is_restored():

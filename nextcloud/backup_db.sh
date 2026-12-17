@@ -43,7 +43,7 @@ set -eu
 DB_CONTAINER="${NEXTCLOUD_DB_CONTAINER_NAME:-nextcloud_db}"
 APP_CONTAINER="${NEXTCLOUD_APP_CONTAINER_NAME:-nextcloud_app}"
 BACKUP_DIR="${BACKUP_DIR:-.}"
-CRED_FILE="/var/tmp/mariadb-backup.cnf"
+CRED_FILE="/var/tmp/mariadb-backup.$$.cnf"
 
 die() {
     echo "ERROR: $*" >&2
@@ -56,6 +56,7 @@ occ() {
 
 backup_file=""
 stage_file=""
+cred_prepared=0
 we_enabled_maintenance=0
 
 cleanup() {
@@ -71,9 +72,11 @@ cleanup() {
             [ "$status" -eq 0 ] && status=1
         fi
     fi
-    if ! docker exec "$DB_CONTAINER" rm -f "$CRED_FILE" 2>/dev/null; then
-        echo "ERROR: could not remove $CRED_FILE from $DB_CONTAINER - remove it manually" >&2
-        [ "$status" -eq 0 ] && status=1
+    if [ "$cred_prepared" = 1 ]; then
+        if ! docker exec "$DB_CONTAINER" rm -f "$CRED_FILE" 2>/dev/null; then
+            echo "ERROR: could not remove $CRED_FILE from $DB_CONTAINER - remove it manually" >&2
+            [ "$status" -eq 0 ] && status=1
+        fi
     fi
     exit "$status"
 }
@@ -100,10 +103,11 @@ if ! docker exec "$DB_CONTAINER" sh -c '
         echo "ERROR: ROOT_PASSWORD must not contain a double quote or backslash" >&2
         exit 78
     esac &&
-    printf "[client]\nuser=root\npassword=\"%s\"\n" "$MYSQL_ROOT_PASSWORD" > /var/tmp/mariadb-backup.cnf
-'; then
+    printf "[client]\nuser=root\npassword=\"%s\"\n" "$MYSQL_ROOT_PASSWORD" > "$1"
+' sh "$CRED_FILE"; then
     die "could not prepare credentials in container $DB_CONTAINER (is it running?)"
 fi
+cred_prepared=1
 
 # Block logins and writes for the duration of the dump. The flag is set
 # BEFORE the mode is switched on: if the script dies at any point after that
@@ -117,10 +121,10 @@ else
 fi
 
 if ! docker exec "$DB_CONTAINER" sh -c '
-    exec mariadb-dump --defaults-extra-file=/var/tmp/mariadb-backup.cnf \
+    exec mariadb-dump --defaults-extra-file="$1" \
         --single-transaction --quick --routines --triggers --events \
         "$MYSQL_DATABASE"
-' > "$stage_file"; then
+' sh "$CRED_FILE" > "$stage_file"; then
     die "mariadb-dump failed - no backup was created"
 fi
 
