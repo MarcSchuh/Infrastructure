@@ -30,7 +30,8 @@ import pytest
 
 NGINX_IMAGE = "nginx:stable-alpine"
 
-CERT_RE = re.compile(r"^\s*ssl_certificate(?:_key)?\s+(\S+);", re.MULTILINE)
+CERT_RE = re.compile(r"^\s*ssl_certificate\s+(\S+);", re.MULTILINE)
+CERT_KEY_RE = re.compile(r"^\s*ssl_certificate_key\s+(\S+);", re.MULTILINE)
 UPSTREAM_RE = re.compile(r"proxy_pass\s+https?://([^:/\s]+)")
 INCLUDE_RE = re.compile(r"^\s*include\s+/etc/nginx/services-config/(\S+);", re.MULTILINE)
 
@@ -55,9 +56,9 @@ def active_text(*texts: str) -> str:
     return "\n".join(lines)
 
 
-def generate_certificate(cert_path: Path) -> None:
+def generate_certificate(cert_path: Path, key_path: Path) -> None:
     cert_path.parent.mkdir(parents=True, exist_ok=True)
-    key_path = cert_path.parent / "privkey.pem"
+    key_path.parent.mkdir(parents=True, exist_ok=True)
     result = subprocess.run(
         [
             "openssl",
@@ -99,14 +100,27 @@ class NginxTree:
     def write_main_conf(self, text: str) -> None:
         (self.base / "nginx.conf").write_text(text)
 
-    def provision_requirements(self, *conf_texts: str) -> None:
+    def provision_requirements(self, *conf_texts: str) -> list[str]:
         """Create certificates and return the upstream hostnames for all
-        active SSL/upstream directives in the given texts."""
+        active SSL/upstream directives in the given texts. Each certificate
+        and its key are generated as ONE matching pair; the key is written
+        to the path the config's own ssl_certificate_key directive uses
+        (if it lives in the same directory), otherwise next to the cert as
+        privkey.pem."""
         text = active_text(*conf_texts)
-        for cert_target in CERT_RE.findall(text):
-            # /etc/letsencrypt/... -> <tree>/letsencrypt/...
+        cert_targets = CERT_RE.findall(text)
+        key_targets = {
+            target.rsplit("/", 1)[0]: target for target in CERT_KEY_RE.findall(text)
+        }
+        for cert_target in cert_targets:
             assert cert_target.startswith("/etc/"), cert_target
-            generate_certificate(self.base / cert_target[len("/etc/") :])
+            cert_path = self.base / cert_target[len("/etc/") :]
+            key_target = key_targets.get(cert_target.rsplit("/", 1)[0])
+            if key_target is not None:
+                key_path = self.base / key_target[len("/etc/") :]
+            else:
+                key_path = cert_path.parent / "privkey.pem"
+            generate_certificate(cert_path, key_path)
         return sorted(set(UPSTREAM_RE.findall(text)))
 
 
