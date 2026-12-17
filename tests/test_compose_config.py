@@ -1,10 +1,21 @@
 """Layer B: every compose file must pass ``docker compose config``.
 
-This validates the full Docker Compose schema, variable interpolation and
-service definitions. The environment is assembled from the stack's
-``env.example`` templates (merged across stacks, with same-file variable
-references expanded), which is exactly the state a user gets after
-``cp env.example .env``.
+Each stack is validated in the state the documented setup produces:
+
+* the environment is built **only** from the stack's own ``env.example``
+  (i.e. what a user gets from ``cp env.example .env``), plus the env files
+  the README documents as prerequisites for that stack (jitsi requires
+  ``source ./proxy/.env`` first - see README, "Jitsi and Reverse Proxy
+  Setup"). Merging *all* stacks' templates here would mask gaps in
+  individual templates, because process environment variables take
+  precedence over the ``.env`` file during compose interpolation.
+* values are expanded the way ``source`` expands them (files sourced in
+  order, later definitions win, undefined references become empty).
+* the environment is passed explicitly to the compose process so ambient
+  shell variables cannot mask missing entries in the templates.
+* besides the exit code, the test fails on any "variable is not set"
+  warning, so a missing template entry cannot slip through as a silently
+  empty value.
 
 Requires only the Docker CLI - no running daemon.
 """
@@ -22,31 +33,45 @@ from conftest import REPO_ROOT, iter_compose_files
 
 ENV_KEY_RE = re.compile(r"^([A-Za-z_]\w*)=(.*)$")
 VAR_RE = re.compile(r"\$\{(\w+)\}")
+UNSET_VAR_WARNING_RE = re.compile(r'The "[^"]+" variable is not set')
 
 COMPOSE_FILES = iter_compose_files(REPO_ROOT)
 
+# Stacks whose documented setup requires another stack's env file to be
+# sourced first (README: "source ./proxy/.env" and "source ./jitsi/.env"
+# before deploying jitsi).
+STACK_ENV_DEPENDENCIES: dict[str, list[str]] = {
+    "jitsi": ["proxy"],
+}
 
-def load_env_examples(repo_root: Path) -> dict[str, str]:
-    """Merge all stack env.example templates into one environment dict,
-    expanding ``${VAR}`` references between them (e.g. jitsi's
-    ``CONFIG_DIR=${NGINX_DATA_DIR}/config`` resolves against the proxy
-    template)."""
+
+def parse_env_file(path: Path) -> dict[str, str]:
     env: dict[str, str] = {}
-    for env_example in sorted(repo_root.glob("*/env.example")):
-        for line in env_example.read_text().splitlines():
-            line = line.strip()
-            if not line or line.startswith("#"):
-                continue
-            match = ENV_KEY_RE.match(line)
-            if match:
-                env[match.group(1)] = match.group(2)
+    for line in path.read_text().splitlines():
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        match = ENV_KEY_RE.match(line)
+        if match:
+            env[match.group(1)] = match.group(2)
+    return env
+
+
+def build_stack_environment(stack_dir: Path) -> dict[str, str]:
+    """Environment in the state the documented setup produces: dependency
+    env files sourced first, then the stack's own template (later
+    definitions win). ``${VAR}`` references expand like ``source`` does;
+    references that no sourced file defines expand to an empty string."""
+    env: dict[str, str] = {}
+    for stack in STACK_ENV_DEPENDENCIES.get(stack_dir.name, []) + [stack_dir.name]:
+        env.update(parse_env_file(REPO_ROOT / stack / "env.example"))
 
     def expand(value: str, seen: frozenset[str]) -> str:
         def substitute(match: re.Match) -> str:
             name = match.group(1)
             if name in env and name not in seen:
                 return expand(env[name], seen | {name})
-            return os.environ.get(name, match.group(0))
+            return ""
 
         return VAR_RE.sub(substitute, value)
 
@@ -58,13 +83,16 @@ def load_env_examples(repo_root: Path) -> dict[str, str]:
     COMPOSE_FILES,
     ids=lambda path: str(path.parent.name),
 )
-def test_docker_compose_config_valid(
-    compose_file: Path, compose_cmd: list[str], monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_docker_compose_config_valid(compose_file: Path, compose_cmd: list[str]) -> None:
     stack_dir = compose_file.parent
 
-    for key, value in load_env_examples(REPO_ROOT).items():
-        monkeypatch.setenv(key, value)
+    # Explicit, controlled environment: only the documented stack variables
+    # (plus minimal process basics) reach compose, nothing ambient.
+    process_env = {
+        "PATH": os.environ.get("PATH", ""),
+        "HOME": os.environ.get("HOME", ""),
+        **build_stack_environment(stack_dir),
+    }
 
     # Stacks reference ``env_file: .env``; provide the template so that
     # ``docker compose config`` can resolve it. Never touch an existing .env.
@@ -75,8 +103,9 @@ def test_docker_compose_config_valid(
 
     try:
         result = subprocess.run(
-            compose_cmd + ["-f", compose_file.name, "config", "-q"],
+            compose_cmd + ["-f", compose_file.name, "config"],
             cwd=stack_dir,
+            env=process_env,
             capture_output=True,
             text=True,
         )
@@ -84,7 +113,15 @@ def test_docker_compose_config_valid(
         if created_env:
             env_path.unlink()
 
-    assert result.returncode == 0, (
-        f"docker compose config failed for {compose_file}:\n"
-        f"stdout: {result.stdout}\nstderr: {result.stderr}"
-    )
+    problems = []
+    if result.returncode != 0:
+        problems.append(
+            f"docker compose config failed for {compose_file}:\n"
+            f"stdout: {result.stdout}\nstderr: {result.stderr}"
+        )
+    for warning in UNSET_VAR_WARNING_RE.findall(result.stderr):
+        problems.append(
+            f"{compose_file}: {warning} - add it to {stack_dir / 'env.example'} "
+            f"or provide a default in the compose file"
+        )
+    assert not problems, "\n".join(problems)
