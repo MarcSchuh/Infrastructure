@@ -7,7 +7,7 @@ services:
     env_file:
       - .env
     volumes:
-      - /var/run/docker.sock:/var/run/docker.sock
+      - /var/run/docker.sock:/var/run/docker.sock:ro
     environment:
       - WATCHTOWER_SCHEDULE=${SCHEDULE:-0 0 5 * * *}
       - TZ=${TIMEZONE:-Europe/Berlin}
@@ -22,6 +22,3 @@ services:
     #     loki-external-labels: "container_name={{.Name}},service=watchtower"
     #     loki-timeout: "10s"
     #     loki-tenant-id: "watchtower"
-networks:
-  monitoring_network:
-    external: true
