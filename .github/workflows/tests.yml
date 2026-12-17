@@ -19,12 +19,22 @@ jobs:
       - name: Set up Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: '3.x'
+          python-version: '3.13'
 
       - name: Install test dependencies
         run: |
           python -m pip install --upgrade pip
-          python -m pip install pytest pyyaml
+          python -m pip install --require-hashes -r tests/requirements.lock
 
       - name: Run infrastructure test suite
-        run: python -m pytest tests/ -v
+        env:
+          # Fail closed: if the runner loses Docker, the Docker-dependent
+          # tests must abort instead of being skipped (see tests/conftest.py).
+          INFRASTRUCTURE_TESTS_REQUIRE_DOCKER: "1"
+        run: |
+          set -o pipefail
+          python -m pytest tests/ -v -ra | tee pytest-output.log
+          if grep -Eq '[0-9]+ skipped' pytest-output.log; then
+            echo "::error::Tests were skipped in CI - expected all tests to run"
+            exit 1
+          fi
