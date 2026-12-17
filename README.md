@@ -401,7 +401,7 @@ docker restart nginx_reverse_proxy
 
 2. Restore from backup:
 
-   Restoring drops and recreates all tables of the database (`DB_NAME`), replacing its current content. Verify the dump first (`grep -c "Dump completed on" <backup>` must print `1`) and run the following commands as one block:
+   Restoring drops and recreates all tables of the database (`DB_NAME`), replacing its current content. Verify the dump first (`tail -n 1 <backup>` must end with the `-- Dump completed on ...` marker) and run the following commands as one block:
 ```bash
 # Create a protected credentials file inside the container (same mechanism as the backup).
 docker exec -i wordpress_db sh <<'EOF'
@@ -616,7 +616,7 @@ docker restart nginx_reverse_proxy
 
 5. Restore from backup:
 
-    Restoring drops and recreates all tables of the database (`DB_NAME`), replacing its current content. Put Nextcloud into maintenance mode first so no client writes to the half-restored database, then run the following commands as one block:
+    Restoring drops and recreates all tables of the database (`DB_NAME`), replacing its current content. Verify the dump first (`tail -n 1 <backup>` must end with the `-- Dump completed on ...` marker), put Nextcloud into maintenance mode for the duration of the restore, then run the following commands as one block:
     ```bash
     # Block logins and writes during the restore.
     docker exec -u www-data nextcloud_app php occ maintenance:mode --on
