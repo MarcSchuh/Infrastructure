@@ -1,2 +1,6 @@
+# Test toolchain manifest (pytest, pyyaml).
+# Lockfile: tests/requirements.txt, generated with:
+#   uv pip compile tests/requirements.in --generate-hashes --python 3.13 -o tests/requirements.txt
+# Dependabot (pip, directory /tests) updates the lockfile directly.
 pytest
 pyyaml
