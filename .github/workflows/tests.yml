@@ -24,7 +24,7 @@ jobs:
       - name: Install test dependencies
         run: |
           python -m pip install --upgrade pip
-          python -m pip install --require-hashes -r tests/requirements.lock
+          python -m pip install --require-hashes -r tests/requirements.txt
 
       - name: Run infrastructure test suite
         env:
