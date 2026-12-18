@@ -645,10 +645,11 @@ Watchtower automatically updates your Docker containers when new versions are av
 - Rolling restarts to minimize downtime
 - Automatic cleanup of old images
 - Logging integration with Loki
+- Docker API access restricted to the endpoints Watchtower needs through a socket proxy
 
 ## Prerequisites
 - Docker and Docker Compose installed
-- Docker socket accessible
+- Docker socket accessible (mounted read-only into the socket proxy only, not into Watchtower)
 - Environment variables configured (see `watchtower/env.example`)
 
 ## Configuration
@@ -691,6 +692,14 @@ docker compose -f docker-compose.watchtower.yml ps
    - To prevent restarts, add the `--no-restart` label to containers
    - Stopped containers are not updated
 
+3. **Docker Access (socket proxy)**:
+   - Watchtower itself does not mount the Docker socket
+   - It connects to the daemon through the `socket-proxy` service (`DOCKER_HOST=tcp://socket-proxy:2375`) over the internal compose network
+   - The proxy is the only container holding the socket (read-only mount) and publishes no ports
+   - The proxy whitelists only the API sections Watchtower needs: containers (list/inspect/create/rename/remove), start/stop/kill, images (pull/inspect/remove) and network connect/disconnect for recreating multi-network containers
+   - Everything else (exec, build, swarm, secrets, auth, volumes, ...) is denied by the proxy
+   - The proxy itself is excluded from Watchtower updates (`com.centurylinklabs.watchtower.enable=false`): stopping it mid-run would abort the update session. Update it manually via `docker compose -f docker-compose.watchtower.yml pull && docker compose -f docker-compose.watchtower.yml up -d`
+
 3. **Rolling Restarts**:
    - When enabled, containers are updated one at a time
    - Helps maintain service availability during updates
@@ -712,11 +721,12 @@ docker logs watchtower
    - If updates aren't happening, check the schedule
    - If containers aren't being updated, verify they use the `latest` tag
    - If cleanup isn't working, check disk space
+   - If updates fail with `403 Forbidden`, the socket proxy is blocking an API section; check whether a feature needs an additional whitelist entry in `watchtower/docker-compose.watchtower.yml`
    - If rolling restarts fail, check container dependencies
 
 2. Manual update trigger (from the watchtower folder):
 ```bash
-docker compose -f docker-compose.watchtower.yml run --rm -v /var/run/docker.sock:/var/run/docker.sock watchtower --run-once
+docker compose -f docker-compose.watchtower.yml run --rm watchtower --run-once
 ```
 
 # Jumphost Setup
