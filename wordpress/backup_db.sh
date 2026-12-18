@@ -79,11 +79,18 @@ fi
 # publish step below is an atomic rename).
 stage_file="$BACKUP_DIR/.wordpress_db_backup_$timestamp.$$.part"
 umask 077
+# noclobber: an unexpected pre-existing staging file aborts the run instead
+# of being followed or overwritten.
+set -C
 
 # Build the credentials file inside the container from the container's own
-# environment. ROOT_PASSWORD must not contain a double quote or backslash,
+# environment. `set -C` (noclobber) creates it exclusively: a pre-existing
+# file or symlink (planted e.g. via an in-container write primitive in the
+# world-writable /var/tmp) makes the run fail instead of writing the root
+# password into attacker-controlled storage. ROOT_PASSWORD must not contain a double quote or backslash,
 # because option files cannot represent them safely in a quoted value.
 if ! docker exec "$DB_CONTAINER" sh -c '
+    set -C &&
     umask 077 &&
     case "$MYSQL_ROOT_PASSWORD" in *\"*|*\\*)
         echo "ERROR: ROOT_PASSWORD must not contain a double quote or backslash" >&2
