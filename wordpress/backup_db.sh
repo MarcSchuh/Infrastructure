@@ -70,6 +70,11 @@ command -v docker >/dev/null 2>&1 || die "docker is not installed"
 mkdir -p "$BACKUP_DIR"
 timestamp="$(date +%Y-%m-%d_%H%M%S)"
 backup_file="$BACKUP_DIR/wordpress_db_backup_$timestamp.sql"
+# Fail fast if this backup name is already taken (two runs in the same
+# second); the publish step below re-checks to close the TOCTOU window.
+if [ -e "$backup_file" ]; then
+    die "a backup for this timestamp already exists: $backup_file"
+fi
 # Unique staging file next to the final backup (same filesystem, so the
 # publish step below is an atomic rename).
 stage_file="$BACKUP_DIR/.wordpress_db_backup_$timestamp.$$.part"
@@ -106,8 +111,8 @@ if ! tail -n 1 "$stage_file" | grep -q "^-- Dump completed on"; then
 fi
 
 # Publish atomically: the backup only appears under its final name once it
-# is complete and validated. Refuse to replace an existing backup (two runs
-# within the same second would otherwise silently overwrite each other).
+# is complete and validated (re-checking the existing backup closes the
+# TOCTOU window of the fail-fast check above).
 if [ -e "$backup_file" ]; then
     die "a backup for this timestamp already exists: $backup_file"
 fi
