@@ -42,7 +42,7 @@ services:
 
   # MariaDB container
   wordpress_db:
-    image: mariadb:${MARIADB_VERSION:-latest}
+    image: mariadb:${MARIADB_VERSION}
     container_name: ${WORDPRESS_DB_CONTAINER_NAME:-wordpress_db}
     restart: ${RESTART_POLICY:-unless-stopped}
     env_file:

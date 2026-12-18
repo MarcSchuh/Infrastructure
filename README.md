@@ -382,7 +382,7 @@ docker restart nginx_reverse_proxy
    - Set up your theme
    - Configure permalinks
 
-> **Note**: WordPress and MariaDB containers will be automatically updated by Watchtower when new versions are available. No manual update is required.
+> **Note**: The WordPress container is automatically updated by Watchtower when new versions are available. No manual update is required. MariaDB is pinned to a major series (`MARIADB_VERSION`, currently `13.1`): Watchtower still applies patch-level updates automatically, but MariaDB major upgrades are performed manually with a verified database backup.
 
 ## Maintenance
 
@@ -434,7 +434,8 @@ This section describes how to set up Nextcloud with MariaDB, Redis, and fail2ban
         - `ROOT_PASSWORD`: MariaDB root password
         - `REDIS_PASSWORD`
     - Other relevant settings include:
-        - `NEXTCLOUD_VERSION`: Nextcloud version (default: latest)
+        - `NEXTCLOUD_VERSION`: Nextcloud version (default: latest) - pin to the major series you run (e.g. `31`), so Watchtower only applies in-series updates; bump the major manually, one at a time
+        - `MARIADB_VERSION`: MariaDB major-series pin (default: 13.1) - Watchtower still applies patch-level updates, major upgrades are manual
         - `DB_NAME`: Database name
         - `DB_USER`: Database user
         - `PHP_UPLOAD_LIMIT`: Maximum upload size (default: 16GB)
@@ -537,7 +538,7 @@ docker restart nginx_reverse_proxy
     - Set up email server via the `Administration Settings / Basic Settings` after logging in to your nextcloud instance.
     - Under 'Administration Settings' go to 'Overview' (on the left side) and check/fix the 'Security & setup warnings'
 
-> **Note**: Nextcloud containers will be automatically updated by Watchtower when new versions are available. No manual update is required.
+> **Note**: The Nextcloud containers are automatically updated by Watchtower when new versions are available. No manual update is required. MariaDB is pinned to a major series (`MARIADB_VERSION`, currently `13.1`): Watchtower still applies patch-level updates automatically, but MariaDB major upgrades are performed manually with a verified database backup.
 
 ## Maintenance
 
@@ -687,6 +688,7 @@ docker compose -f docker-compose.watchtower.yml ps
 2. **Container Selection**:
    - Watchtower updates all running containers by default
    - Containers with specific version tags (e.g., `stable`, `v1.0.0`) are also updated
+   - Pinned major-series tags (e.g. `mariadb:13.1`) still receive patch-level updates automatically; bumping the major series is a deliberate, manual change
    - To prevent updates, add the `--no-update` label to containers
    - To prevent restarts, add the `--no-restart` label to containers
    - Stopped containers are not updated
@@ -710,7 +712,7 @@ docker logs watchtower
 
 1. Common issues:
    - If updates aren't happening, check the schedule
-   - If containers aren't being updated, verify they use the `latest` tag
+   - If containers aren't being updated, verify the image tag still receives upstream pushes - Watchtower also picks up digest changes on pinned tags such as `13.1`
    - If cleanup isn't working, check disk space
    - If rolling restarts fail, check container dependencies
 
