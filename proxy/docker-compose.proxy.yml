@@ -53,13 +53,6 @@ services:
       - ${NGINX_DATA_DIR}/certbot-etc:/etc/letsencrypt
       - ${NGINX_DATA_DIR}/certbot-challenges:/var/www/certbot-challenges
       - ${NGINX_DATA_DIR}/certbot-logs:/var/log/letsencrypt
-      - /var/run/docker.sock:/var/run/docker.sock:ro
-    healthcheck:
-      test: ["CMD", "certbot", "certificates"]
-      interval: 86400s
-      timeout: 10s
-      retries: 3
-      start_period: 10s
     networks:
       - proxy_network
     # logging:
@@ -69,42 +62,6 @@ services:
     #     loki-retries: "5"
     #     loki-batch-size: "400"
     #     loki-external-labels: "container_name={{.Name}},service=certbot"
-    #     loki-timeout: "10s"
-    #     loki-tenant-id: "proxy"
-
-  # Handle renew of the certificates
-  certbot-renew:
-    image: certbot/certbot:${CERTBOT_VERSION:-latest}
-    container_name: ${CERTBOT_RENEW_CONTAINER_NAME:-certbot_renew}
-    restart: ${RESTART_POLICY:-unless-stopped}
-    volumes:
-      - ${NGINX_DATA_DIR}/certbot-etc:/etc/letsencrypt
-      - ${NGINX_DATA_DIR}/certbot-challenges:/var/www/certbot-challenges
-      - ${NGINX_DATA_DIR}/certbot-logs:/var/log/letsencrypt
-      - /var/run/docker.sock:/var/run/docker.sock:ro
-    entrypoint: >
-      sh -c "
-      apk add --no-cache docker-cli &&
-      mkdir -p /etc/crontabs &&
-      echo '0 3 * * * certbot renew --webroot -w /var/www/certbot-challenges --post-hook \"docker exec ${NGINX_CONTAINER_NAME} nginx -s reload\" >> /var/log/letsencrypt/renew.log 2>&1' > /etc/crontabs/root &&
-      echo 'Crontab installed. Starting cron daemon...' &&
-      crond -f -l 8
-      "
-    healthcheck:
-      test: ["CMD", "certbot", "certificates"]
-      interval: 86400s
-      timeout: 10s
-      retries: 3
-      start_period: 10s
-    networks:
-      - proxy_network
-    # logging:
-    #   driver: "loki"
-    #   options:
-    #     loki-url: "http://monitoring_loki:3100/loki/api/v1/push"
-    #     loki-retries: "5"
-    #     loki-batch-size: "400"
-    #     loki-external-labels: "container_name={{.Name}},service=certbot-renew"
     #     loki-timeout: "10s"
     #     loki-tenant-id: "proxy"
 
