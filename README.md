@@ -434,7 +434,7 @@ This section describes how to set up Nextcloud with MariaDB, Redis, and fail2ban
         - `ROOT_PASSWORD`: MariaDB root password
         - `REDIS_PASSWORD`
     - Other relevant settings include:
-        - `NEXTCLOUD_VERSION`: Nextcloud version (default: latest)
+        - `NEXTCLOUD_VERSION`: Nextcloud version (default: latest) - pin to the major series you run (e.g. `31`), so Watchtower only applies in-series updates; bump the major manually, one at a time
         - `MARIADB_VERSION`: MariaDB major-series pin (default: 13.1) - Watchtower still applies patch-level updates, major upgrades are manual
         - `DB_NAME`: Database name
         - `DB_USER`: Database user
