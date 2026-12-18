@@ -644,6 +644,7 @@ Watchtower automatically updates your Docker containers when new versions are av
 - Configurable update schedule
 - Rolling restarts to minimize downtime
 - Automatic cleanup of old images
+- Email notifications when a run updated or failed containers
 - Logging integration with Loki
 - Docker API access restricted to the endpoints Watchtower needs through a socket proxy
 
@@ -663,6 +664,10 @@ Watchtower automatically updates your Docker containers when new versions are av
      - (`TIMEZONE`: Your timezone (default: Europe/Berlin))
      - (`WATCHTOWER_CLEANUP`: Remove old images (default: true))
      - (`WATCHTOWER_ROLLING_RESTART`: Enable rolling restarts (default: true))
+2. Configure update notifications (email, see `watchtower/env.example`):
+   - `WATCHTOWER_NOTIFICATIONS`: notification type - set to `email` to enable, leave empty to disable
+   - `WATCHTOWER_NOTIFICATION_EMAIL_*`: SMTP server, port, credentials, sender and recipient for the update reports
+   - `WATCHTOWER_NOTIFICATION_REPORT`: send a session report; it is only mailed when a run updated or failed containers, so no-op runs stay silent
 
 ## Deployment
 
