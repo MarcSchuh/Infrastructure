@@ -62,7 +62,8 @@ services:
           memory: ${WORDPRESS_DB_MEM_LIM:-2G}
           cpus: ${WORDPRESS_DB_CPU_LIM:-0.5}
     healthcheck:
-      test: ["CMD", "mariadb-admin", "ping", "-h", "localhost", "-u", "root", "-p${ROOT_PASSWORD}"]
+      # Official image healthcheck script: no password in the command line.
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
       interval: 30s
       timeout: 10s
       retries: 3
