@@ -112,6 +112,15 @@ case "$container" in
                     set -- "$@" "$(printf '%s' "$a" | sed "s|/var/tmp/|$STATE/|g")"
                     count=$((count - 1))
                 done
+                # Simulate an attacker-planted file at the credentials path
+                # before the snippet runs (exclusive-creation test).
+                if [ "${DOCKER_STUB_PREPLANT_CRED:-0}" = 1 ]; then
+                    for a in "$@"; do
+                        case "$a" in
+                            */mariadb-backup.*.cnf) : > "$a" ;;
+                        esac
+                    done
+                fi
                 exec sh -c "$script" "$@"
                 ;;
             rm)
@@ -506,4 +515,23 @@ def test_readme_restore_block_failure(toolchain, stack):
     if stack == "nextcloud":
         assert (toolchain["state"] / "maintenance").exists(), (
             "Nextcloud must stay in maintenance mode after a failed restore"
+        )
+
+
+@pytest.mark.parametrize("stack", ["wordpress", "nextcloud"])
+def test_planted_credentials_file_is_never_written(toolchain, stack):
+    """A pre-existing file at the credentials path must abort the run
+    (exclusive creation) instead of writing the root password into it."""
+    toolchain["env"]["DOCKER_STUB_PREPLANT_CRED"] = "1"
+    result = toolchain["run"](stack)
+    assert result.returncode != 0
+    assert "could not prepare credentials" in result.stderr
+    planted = list(toolchain["state"].glob("mariadb-backup.*.cnf"))
+    assert planted, "the planted credentials file must be left in place"
+    for f in planted:
+        assert f.read_text() == "", "the root password must not be written into it"
+    assert not [n for n in artifacts(toolchain) if n.endswith(".sql")], "no backup artifact"
+    if stack == "nextcloud":
+        assert not (toolchain["state"] / "maintenance").exists(), (
+            "maintenance mode must not be enabled after a failed credential preparation"
         )

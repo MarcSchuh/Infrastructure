@@ -539,6 +539,7 @@ docker restart nginx_reverse_proxy
 # Create a protected credentials file inside the container (same mechanism as the backup).
 docker exec -i wordpress_db sh <<'EOF'
 umask 077
+set -C
 case "$MYSQL_ROOT_PASSWORD" in *\"*|*\\*)
   echo "ERROR: ROOT_PASSWORD must not contain a double quote or backslash" >&2
   exit 78
@@ -758,6 +759,7 @@ docker restart nginx_reverse_proxy
     # Create a protected credentials file inside the container (same mechanism as the backup).
     docker exec -i nextcloud_db sh <<'EOF'
     umask 077
+    set -C
     case "$MYSQL_ROOT_PASSWORD" in *\"*|*\\*)
       echo "ERROR: ROOT_PASSWORD must not contain a double quote or backslash" >&2
       exit 78
@@ -810,6 +812,7 @@ docker restart nginx_reverse_proxy
      ```bash
      docker exec -i nextcloud_db sh <<'EOF'
      umask 077
+     set -C
      case "$MYSQL_ROOT_PASSWORD" in *\"*|*\\*)
        echo "ERROR: ROOT_PASSWORD must not contain a double quote or backslash" >&2
        exit 78

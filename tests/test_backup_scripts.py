@@ -20,9 +20,20 @@ SCRIPTS = {
     "nextcloud": REPO_ROOT / "nextcloud" / "backup_db.sh",
 }
 
-# Password passed as a command-line argument, e.g. -p${ROOT_PASSWORD},
-# -p"$MYSQL_ROOT_PASSWORD" or -p'...'.
-PASSWORD_ARG_RE = re.compile(r"""-p(?:\$\{|\$[\"'(]|[\"'])""")
+# A password passed as a command-line argument of a database/redis client,
+# in every common spelling: -p$VAR, -p $VAR, -p"$VAR", -p${VAR},
+# --password=$VAR, --password "$VAR", redis-cli -a$VAR / -a "$VAR" (same
+# exposure as the backup commands: process list + history).
+# Tool-scoped per line, so mkdir -p ${DIR} or ssh -p ${PORT} never match.
+DB_TOOL_RE = re.compile(r"mariadb|mysql|redis-cli", re.IGNORECASE)
+PASSWORD_ARG_RE = re.compile(r"""(?:^|[\s\"'=,(])(?:-p|--password|-a)(?:[=\s\"']*\$|[\"']\s*\$)""")
+
+
+def password_arg_lines(text: str) -> list:
+    return [
+        line for line in text.splitlines()
+        if DB_TOOL_RE.search(line) and PASSWORD_ARG_RE.search(line)
+    ]
 
 DUMP_FLAGS = (
     "--single-transaction",
@@ -59,12 +70,12 @@ def test_backup_scripts_exist_executable_and_pass_posix_syntax_check():
 def test_scripts_dump_with_consistent_mode_and_protected_credentials_file():
     for stack, script in SCRIPTS.items():
         text = script.read_text()
+        assert not password_arg_lines(text), f"{stack}: password used as CLI argument"
         assert "mariadb-dump" in text, f"{stack}: no mariadb-dump invocation"
         assert "--defaults-extra-file" in text, f"{stack}: credentials not passed via defaults file"
         assert "umask 077" in text, f"{stack}: credentials file not protected"
         for flag in DUMP_FLAGS:
             assert flag in text, f"{stack}: dump mode missing {flag}"
-        assert PASSWORD_ARG_RE.search(text) is None, f"{stack}: password used as CLI argument"
 
 
 def test_scripts_stage_dumps_and_publish_atomically():
@@ -110,9 +121,16 @@ def test_nextcloud_backup_guarantees_maintenance_mode_is_restored():
     assert "could not disable Nextcloud maintenance mode" in cleanup_body
 
 
+def compose_files() -> list:
+    files = []
+    for pattern in ("*/docker-compose*.yml", "*/docker-compose*.yaml", "*/compose.yml", "*/compose.yaml"):
+        files.extend(REPO_ROOT.glob(pattern))
+    return [f for f in sorted(set(files)) if not f.name.endswith((".local.yml", ".local.yaml"))]
+
+
 def test_readme_uses_verified_dump_commands_and_no_password_arguments():
     text = README.read_text()
-    assert PASSWORD_ARG_RE.search(text) is None, "README passes a password as CLI argument"
+    assert not password_arg_lines(text), "README passes a password as CLI argument"
     assert "mariadb -u root" not in text, "README still uses the interactive client as dump tool"
     for stack in SCRIPTS:
         section = readme_section(stack)
@@ -124,3 +142,14 @@ def test_readme_uses_verified_dump_commands_and_no_password_arguments():
     nextcloud = readme_section("nextcloud")
     assert "maintenance:mode --on" in nextcloud
     assert "maintenance:mode --off" in nextcloud
+
+
+def test_no_compose_command_passes_a_password_argument():
+    """Container healthchecks run as root every few seconds and their command
+    line is visible in the process list (`docker top`, /proc) - same exposure
+    class the issue bans for the backup commands (also tracked in issue #47)."""
+    problems = []
+    for compose_file in compose_files():
+        for line in password_arg_lines(compose_file.read_text()):
+            problems.append(f"{compose_file}: password in a command-line argument: {line.strip()!r}")
+    assert not problems, "\n".join(problems)
