@@ -1,0 +1,12 @@
+[Unit]
+Description=Daily Let's Encrypt certificate renewal and expiry check
+Documentation=https://github.com/MarcSchuh/Infrastructure/blob/main/docs/UPDATE_RUNBOOK.md
+
+[Timer]
+OnCalendar=*-*-* 03:00:00
+RandomizedDelaySec=30m
+Persistent=true
+Unit=certbot-renew.service
+
+[Install]
+WantedBy=timers.target
