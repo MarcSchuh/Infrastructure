@@ -12,7 +12,7 @@ It aims to provide a lightweight introduction to these tools and demonstrate the
 
 The repository ships a test suite that validates the compose files and service configurations:
 
-* **Layer A (static checks, pure Python):** compose file naming conventions, network consistency (used ⊆ declared, no stale declarations), `env.example` coverage for every `${VAR}` reference, structural sanity (image/build present, `docker.sock` mounts read-only, healthchecks have a test command)
+* **Layer A (static checks, pure Python):** compose file naming conventions, network consistency (used ⊆ declared, no stale declarations), `env.example` coverage for every `${VAR}` reference, structural sanity (image/build present, healthchecks have a test command), Docker daemon access policy (no `docker.sock` or parent-directory mounts except the Watchtower stack's read-only socket proxy (#57), rootfs readers must mask `/run`, no package installs at container start)
 * **Layer B (Docker CLI):** every compose file passes `docker compose config` with the environment assembled from the `env.example` templates
 * **Layer C (Docker daemon):** `nginx -t` for the shipped proxy configuration tree and for each service config individually, `promtool check config` for Prometheus, `loki -verify-config` for Loki
 
@@ -176,6 +176,13 @@ cp ./proxy/jitsi.conf ${NGINX_DATA_DIR}/config/services-config
 ```bash
 chmod -R 755 ${NGINX_DATA_DIR}
 ```
+   `certbot-etc` contains the ACME account data and the certificate private
+   keys and must stay readable by root only (the root-run nginx container
+   mounts it read-only; the renewal script re-applies this after every
+   renewal):
+```bash
+sudo chmod -R go-rwx ${NGINX_DATA_DIR}/certbot-etc
+````
 
 4. The proxy, Jitsi and Nextcloud require an external network:
 ```bash
@@ -238,6 +245,51 @@ ssl_certificate_key /etc/letsencrypt/live/<jitsi.example.com>/privkey.pem;
 ```bash
 docker restart nginx_reverse_proxy
 ```
+
+## Certificate Renewal
+
+Certificate renewal runs on the **host** through a systemd timer - no
+container has access to the Docker daemon. The shipped timer calls
+`proxy/scripts/renew-certificates.sh`, which:
+
+1. renews all certificates via the one-shot certbot service
+   (`docker compose -f docker-compose.proxy.yml run --rm certbot renew --webroot ...`),
+2. restricts `certbot-etc` (ACME account data, private keys) to root,
+3. reloads nginx gracefully (`nginx -t` first, then `nginx -s reload`) - no
+   restart, so proxied sites stay available,
+4. verifies every certificate is still valid for at least 21 days
+   (`CERTBOT_EXPIRY_WARN_DAYS` in `proxy/.env`).
+
+**Installation** (adjust `ExecStart` in `proxy/systemd/certbot-renew.service`
+to your repository checkout path first, and make sure `NGINX_DATA_DIR` in
+`proxy/.env` is an absolute path - the systemd service has no `HOME`, so
+`~/...` values are rejected with an explicit error):
+```bash
+sudo cp proxy/systemd/certbot-renew.service proxy/systemd/certbot-renew.timer /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now certbot-renew.timer
+```
+
+**Verification:**
+```bash
+systemctl list-timers certbot-renew.timer
+sudo systemctl start certbot-renew.service   # manual run, e.g. right after setup
+systemctl status certbot-renew.service
+```
+
+If Docker was deliberately stopped (maintenance, post-incident), the
+scheduled renewal **fails loudly** (`Requisite=docker.service`: the unit
+refuses to start and shows up in `systemctl --failed`) instead of silently
+starting the daemon - and with it every `restart:` container - on its own.
+
+**Alerts:** renewal failures, failed reloads and certificates that still
+expire within the warning threshold make the service fail with an explicit
+`ERROR:` line in the journal (`journalctl -u certbot-renew.service`) and
+mark the unit failed (`systemctl --failed`). With a local MTA installed
+(`sendmail` in the search path) the script additionally mails the alert to
+`root` - install one (and route root mail to a human) if nobody monitors
+`systemctl --failed` regularly. Without an MTA, the journal and failed unit
+are the only notification channels.
 
 ## User Management
 
