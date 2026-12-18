@@ -699,8 +699,9 @@ docker compose -f docker-compose.watchtower.yml ps
    - The proxy whitelists only the API sections Watchtower needs: containers (list/inspect/create/rename/remove), start/stop/kill, images (pull/inspect/remove) and network connect/disconnect for recreating multi-network containers
    - Everything else (exec, build, swarm, secrets, auth, volumes, ...) is denied by the proxy
    - The proxy itself is excluded from Watchtower updates (`com.centurylinklabs.watchtower.enable=false`): stopping it mid-run would abort the update session. Update it manually via `docker compose -f docker-compose.watchtower.yml pull && docker compose -f docker-compose.watchtower.yml up -d`
+   - **Residual risk (deliberate trade-off):** the proxy restricts which API *sections* are reachable, not which *actions* run inside them - with write access enabled (container create/remove, start/stop, image pull), a compromised Watchtower container can still create and start arbitrary containers, including privileged ones. The network isolation (no published ports, proxy network shared with Watchtower only) limits the blast radius; the strict alternative would be monitor-only mode (notifications without applying updates).
 
-3. **Rolling Restarts**:
+4. **Rolling Restarts**:
    - When enabled, containers are updated one at a time
    - Helps maintain service availability during updates
    - Particularly useful for multi-container applications
