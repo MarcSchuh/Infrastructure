@@ -44,12 +44,18 @@ cred_prepared=0
 cleanup() {
     status=$?
     trap - EXIT INT TERM
-    if [ -n "$stage_file" ]; then
-        rm -f "$stage_file"
-    fi
+    # Remove the credentials file first (security), then restore the service,
+    # then drop the staging file. Each step is guarded: a failure in one must
+    # not abort the remaining cleanup under `set -e`.
     if [ "$cred_prepared" = 1 ]; then
         if ! docker exec "$DB_CONTAINER" rm -f "$CRED_FILE" 2>/dev/null; then
             echo "ERROR: could not remove $CRED_FILE from $DB_CONTAINER - remove it manually" >&2
+            [ "$status" -eq 0 ] && status=1
+        fi
+    fi
+    if [ -n "$stage_file" ]; then
+        if ! rm -f "$stage_file" 2>/dev/null; then
+            echo "ERROR: could not remove staging file $stage_file" >&2
             [ "$status" -eq 0 ] && status=1
         fi
     fi
@@ -100,7 +106,11 @@ if ! tail -n 1 "$stage_file" | grep -q "^-- Dump completed on"; then
 fi
 
 # Publish atomically: the backup only appears under its final name once it
-# is complete and validated.
+# is complete and validated. Refuse to replace an existing backup (two runs
+# within the same second would otherwise silently overwrite each other).
+if [ -e "$backup_file" ]; then
+    die "a backup for this timestamp already exists: $backup_file"
+fi
 if ! mv -f "$stage_file" "$backup_file"; then
     die "could not publish the backup as $backup_file"
 fi

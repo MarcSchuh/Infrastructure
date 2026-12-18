@@ -55,6 +55,10 @@ done
 
 case "$container" in
     nextcloud_app)
+        if [ "${DOCKER_STUB_APP_DOWN:-}" = 1 ]; then
+            echo "Error response from daemon: No such container" >&2
+            exit 1
+        fi
         case " $* " in
             *" php occ maintenance:mode --on "*)
                 if [ "${DOCKER_STUB_ENABLE_FAILS:-}" = 1 ]; then
@@ -251,6 +255,11 @@ def artifacts(toolchain) -> list[str]:
     return sorted(p.name for p in toolchain["backup_dir"].iterdir())
 
 
+def credentials_files(toolchain) -> list:
+    """The credentials file carries the host PID, so assert via glob."""
+    return list(toolchain["state"].glob("mariadb-backup.*.cnf"))
+
+
 def wait_for(predicate, timeout: float = 10.0) -> None:
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
@@ -275,7 +284,7 @@ def test_wordpress_backup_publishes_only_validated_dumps(toolchain):
     dump = (toolchain["backup_dir"] / published[0]).read_text()
     assert dump.rstrip("\n").endswith("-- Dump completed on 2026-01-01 00:00:00")
     # credentials file removed inside the "container"
-    assert not (toolchain["state"] / "mariadb-backup.cnf").exists()
+    assert credentials_files(toolchain) == []
 
 
 def test_nextcloud_backup_publishes_only_validated_dumps_and_clears_maintenance(toolchain):
@@ -285,7 +294,7 @@ def test_nextcloud_backup_publishes_only_validated_dumps_and_clears_maintenance(
     published = [n for n in artifacts(toolchain) if n.endswith(".sql")]
     assert len(published) == 1
     assert artifacts(toolchain) == published
-    assert not (toolchain["state"] / "mariadb-backup.cnf").exists()
+    assert credentials_files(toolchain) == []
 
 
 def test_nextcloud_backup_preserves_pre_existing_maintenance_mode(toolchain):
@@ -301,7 +310,7 @@ def test_nextcloud_enable_failure_leaves_no_artifacts(toolchain):
     assert result.returncode != 0
     assert artifacts(toolchain) == []
     assert not (toolchain["state"] / "maintenance").exists()
-    assert not (toolchain["state"] / "mariadb-backup.cnf").exists()
+    assert credentials_files(toolchain) == []
 
 
 @pytest.mark.parametrize("stack", ["wordpress", "nextcloud"])
@@ -326,7 +335,7 @@ def test_interrupted_dump_leaves_no_artifact(toolchain, stack):
     assert artifacts(toolchain) == [], f"artifacts left: {artifacts(toolchain)}"
     if stack == "nextcloud":
         assert not (toolchain["state"] / "maintenance").exists(), "maintenance mode left on"
-    assert not (toolchain["state"] / "mariadb-backup.cnf").exists()
+    assert credentials_files(toolchain) == []
 
 
 def test_interrupted_enable_leaves_maintenance_mode_off(toolchain):
@@ -395,6 +404,45 @@ def test_no_misleading_credential_errors_when_preparation_failed(toolchain, tmp_
     assert "docker is not installed" in result.stderr
     assert "could not remove" not in result.stderr
     assert artifacts(toolchain) == []
+
+
+@pytest.mark.parametrize("stack", ["wordpress", "nextcloud"])
+def test_failing_stage_cleanup_does_not_skip_credential_removal(toolchain, stack, tmp_path):
+    """A failing `rm` of the staging file must not abort the EXIT trap: the
+    credentials file (and Nextcloud maintenance mode) must still be cleaned up."""
+    rm_stub_dir = tmp_path / "rm-stub-bin"
+    rm_stub_dir.mkdir()
+    real_rm = shutil.which("rm", path=toolchain["env"]["PATH"])
+    rm_stub = rm_stub_dir / "rm"
+    rm_stub.write_text(f'#!/bin/sh\nfor a in "$@"; do case "$a" in *.part) exit 1;; esac; done\nexec "{real_rm}" "$@"\n')
+    rm_stub.chmod(0o755)
+    env = dict(
+        toolchain["env"],
+        PATH=f"{rm_stub_dir}{os.pathsep}{toolchain['env']['PATH']}",
+        DOCKER_STUB_DUMP="truncate",
+    )
+    result = subprocess.run(
+        [str(SCRIPTS[stack])],
+        env=env,
+        cwd=toolchain["backup_dir"],
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert result.returncode != 0
+    assert not (toolchain["state"] / "maintenance").exists()
+    # the credentials file must be gone even though the stage-file rm failed
+    assert not list(toolchain["state"].glob("mariadb-backup.*.cnf")), "credentials file leaked"
+    assert "staging file" in result.stderr
+
+
+def test_app_container_down_gives_clear_error_without_false_cleanup_error(toolchain):
+    result = toolchain["run"]("nextcloud", DOCKER_STUB_APP_DOWN=1)
+    assert result.returncode != 0
+    assert "could not query Nextcloud maintenance mode" in result.stderr
+    assert "could not disable Nextcloud maintenance mode" not in result.stderr
+    assert artifacts(toolchain) == []
+    assert not list(toolchain["state"].glob("mariadb-backup.*.cnf"))
 
 
 def test_failing_credential_cleanup_is_surfaced(toolchain):
