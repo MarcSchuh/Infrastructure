@@ -62,8 +62,14 @@ we_enabled_maintenance=0
 cleanup() {
     status=$?
     trap - EXIT INT TERM
-    if [ -n "$stage_file" ]; then
-        rm -f "$stage_file"
+    # Remove the credentials file first (security), then restore the service,
+    # then drop the staging file. Each step is guarded: a failure in one must
+    # not abort the remaining cleanup under `set -e`.
+    if [ "$cred_prepared" = 1 ]; then
+        if ! docker exec "$DB_CONTAINER" rm -f "$CRED_FILE" 2>/dev/null; then
+            echo "ERROR: could not remove $CRED_FILE from $DB_CONTAINER - remove it manually" >&2
+            [ "$status" -eq 0 ] && status=1
+        fi
     fi
     if [ "$we_enabled_maintenance" = 1 ]; then
         if ! occ maintenance:mode --off >/dev/null 2>&1; then
@@ -72,9 +78,9 @@ cleanup() {
             [ "$status" -eq 0 ] && status=1
         fi
     fi
-    if [ "$cred_prepared" = 1 ]; then
-        if ! docker exec "$DB_CONTAINER" rm -f "$CRED_FILE" 2>/dev/null; then
-            echo "ERROR: could not remove $CRED_FILE from $DB_CONTAINER - remove it manually" >&2
+    if [ -n "$stage_file" ]; then
+        if ! rm -f "$stage_file" 2>/dev/null; then
+            echo "ERROR: could not remove staging file $stage_file" >&2
             [ "$status" -eq 0 ] && status=1
         fi
     fi
@@ -113,7 +119,8 @@ cred_prepared=1
 # BEFORE the mode is switched on: if the script dies at any point after that
 # - including while the switch-on is still running - the EXIT trap knows
 # that it must switch the mode off again.
-if occ maintenance:mode | grep -q "enabled"; then
+mode="$(occ maintenance:mode)" || die "could not query Nextcloud maintenance mode (is $APP_CONTAINER running?)"
+if printf '%s' "$mode" | grep -q "enabled"; then
     echo "Nextcloud maintenance mode is already enabled - leaving it enabled after the backup."
 else
     we_enabled_maintenance=1
@@ -136,7 +143,11 @@ if ! tail -n 1 "$stage_file" | grep -q "^-- Dump completed on"; then
 fi
 
 # Publish atomically: the backup only appears under its final name once it
-# is complete and validated.
+# is complete and validated. Refuse to replace an existing backup (two runs
+# within the same second would otherwise silently overwrite each other).
+if [ -e "$backup_file" ]; then
+    die "a backup for this timestamp already exists: $backup_file"
+fi
 if ! mv -f "$stage_file" "$backup_file"; then
     die "could not publish the backup as $backup_file"
 fi
