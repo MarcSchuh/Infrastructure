@@ -62,7 +62,8 @@ services:
       - MYSQL_PASSWORD=${DB_PASSWORD}
       - MYSQL_DATABASE=${DB_NAME}
       - MYSQL_USER=${DB_USER}
-      - MARIADB_AUTO_UPGRADE=1
+      # No unattended MariaDB migrations (docs/UPDATE_RUNBOOK.md#nextcloud);
+      # MARIADB_AUTO_UPGRADE must stay unset (= disabled).
     healthcheck:
       test: ["CMD", "mariadb-admin", "ping", "-h", "localhost", "-u", "root", "-p${ROOT_PASSWORD}"]
       interval: 10s

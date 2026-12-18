@@ -12,7 +12,7 @@ It aims to provide a lightweight introduction to these tools and demonstrate the
 
 The repository ships a test suite that validates the compose files and service configurations:
 
-* **Layer A (static checks, pure Python):** compose file naming conventions, network consistency (used ⊆ declared, no stale declarations), `env.example` coverage for every `${VAR}` reference, structural sanity (image/build present, `docker.sock` mounts read-only, healthchecks have a test command)
+* **Layer A (static checks, pure Python):** compose file naming conventions, network consistency (used ⊆ declared, no stale declarations), `env.example` coverage for every `${VAR}` reference, structural sanity (image/build present, `docker.sock` mounts read-only, healthchecks have a test command), update-management policy (no auto-updater stacks, README promises no self-updating containers, every stack covered by the update runbook)
 * **Layer B (Docker CLI):** every compose file passes `docker compose config` with the environment assembled from the `env.example` templates
 * **Layer C (Docker daemon):** `nginx -t` for the shipped proxy configuration tree and for each service config individually, `promtool check config` for Prometheus, `loki -verify-config` for Loki
 
@@ -31,7 +31,7 @@ This repository provides a comprehensive infrastructure setup using Docker Compo
 - WordPress (Content Management)
 - Nextcloud (File Sharing & Collaboration)
 - Monitoring Stack (Loki, Prometheus, Grafana)
-- Additional utilities (Watchtower, Jumphost)
+- Additional utilities (Jumphost)
 
 The goal is to demonstrate Infrastructure as Code practices while providing a lightweight, maintainable solution for self-hosted services.
 
@@ -286,13 +286,18 @@ where -t adds timestamps and --tail 100 shows only the last 100 logs.
 
 ## Updating Jitsi and the Jitsi configuration
 
-In case you want to update to a newer version of Jitsi, simply run
+In case you want to update to a newer version of Jitsi: pin the reviewed
+release in `jitsi/.env` (`JITSI_VERSION`), create a backup of the Jitsi config
+directory and follow the [Update Runbook](docs/UPDATE_RUNBOOK.md#jitsi). All four
+Jitsi components must always be updated together (they share the `JITSI_VERSION`
+pin):
 ```bash
+docker compose -f docker-compose.jitsi.yml pull
 docker compose -f docker-compose.jitsi.yml up -d
 ```
 in the jitsi folder of the repo.
 For changing the configuration, e.g. allowing guests, change the .env file, source it and then run docker compose again like for the update.
-For disabling for example the tile enlargement, go to the `${NGINX_DATA_DIR}/config/services-config/web` folder, open the config file via, e.g., `sudo vim config.js`, add (under video configuration) the line `config.disableTileEnlargement = false;` and restart the jitsi web container via `docker restart jitsi-web`. 
+For disabling for example the tile enlargement, go to the `${NGINX_DATA_DIR}/config/services-config/web` folder, open the config file via, e.g., `sudo vim config.js`, add (under video configuration) the line `config.disableTileEnlargement = false;` and restart the jitsi web container via `docker restart jitsi_web`. 
 
 # WordPress Setup
 
@@ -382,7 +387,7 @@ docker restart nginx_reverse_proxy
    - Set up your theme
    - Configure permalinks
 
-> **Note**: WordPress and MariaDB containers will be automatically updated by Watchtower when new versions are available. No manual update is required.
+> **Note**: WordPress and MariaDB containers are **not** updated automatically. Follow the [Update Runbook](docs/UPDATE_RUNBOOK.md#wordpress) for reviewed, coordinated upgrades (backup first, pin versions, verify, rollback or restore).
 
 ## Maintenance
 
@@ -429,7 +434,7 @@ This section describes how to set up Nextcloud with MariaDB, Redis, and fail2ban
 - Environment variables configured (see `nextcloud/env.example`)
     - In the nextcloud folder copy the env.example file: `cp env.example .env`
     - Set at least:
-        - `NEXTCLOUD_DATA_DIR`: location for nextcloud data
+        - `LOCAL_NEXTCLOUD_DATA_DIR`: location for nextcloud data
         - `DB_PASSWORD`: MariaDB database password
         - `ROOT_PASSWORD`: MariaDB root password
         - `REDIS_PASSWORD`
@@ -440,7 +445,6 @@ This section describes how to set up Nextcloud with MariaDB, Redis, and fail2ban
         - `PHP_UPLOAD_LIMIT`: Maximum upload size (default: 16GB)
         - `TIMEZONE`: Your timezone
         - `PUID` and `PGID`: User/Group IDs for file permissions (should be the result of `id <user>`, usually 1000:1000)
-- Watchtower installed (for automatic updates), but can be also done after the nextcloud setup
 
 ## Directory Structure Setup
 
@@ -537,19 +541,18 @@ docker restart nginx_reverse_proxy
     - Set up email server via the `Administration Settings / Basic Settings` after logging in to your nextcloud instance.
     - Under 'Administration Settings' go to 'Overview' (on the left side) and check/fix the 'Security & setup warnings'
 
-> **Note**: Nextcloud containers will be automatically updated by Watchtower when new versions are available. No manual update is required.
+> **Note**: Nextcloud containers are **not** updated automatically. Nextcloud, its cron container and MariaDB form a coordinated stack that must be upgraded together, one major version at a time - follow the [Update Runbook](docs/UPDATE_RUNBOOK.md#nextcloud).
 
 ## Maintenance
 
 1. Nextcloud Updates:
-    > **Note**: While Watchtower handles container updates, Nextcloud apps and core updates need to be managed separately.
+    > **Note**: Container images are **not** updated automatically. Follow the [Update Runbook](docs/UPDATE_RUNBOOK.md#nextcloud) (backup, maintenance mode, one major version at a time, migration, verification, rollback/restore).
 
     ```bash
-    # Update all Nextcloud apps
-    docker exec -u www-data nextcloud_app php occ app:update --all --no-interaction
-
-    # Update Nextcloud core (if not using 'latest' tag)
+    # The core migration normally runs automatically in the container entrypoint
+    # during up -d; re-running it is safe/idempotent (maintenance mode enabled):
     docker exec -u www-data nextcloud_app php occ upgrade --no-interaction
+    docker exec -u www-data nextcloud_app php occ app:update --all --no-interaction
     ```
 
 2. Database maintenance:
@@ -635,89 +638,34 @@ For large systems with many files (more than 100k), it can be reasonable to impr
 Place the `nextcloud-tuning.cnf` at `${LOCAL_NEXTCLOUD_DATA_DIR}/db-conf` and the `nextcloud.cfg` at your clients (!) config at `.config/Nextcloud/nextcloud.cfg`.
 
 
-# Watchtower Setup
+# Update Management
 
-Watchtower automatically updates your Docker containers when new versions are available. It's particularly useful for keeping your services up-to-date with security patches and new features.
+No container in this repository is updated automatically. Watchtower has been
+removed because unattended container recreation allowed untested application and
+database major upgrades (including Nextcloud and MariaDB version skew) without
+any recovery path - see issue #24.
 
-## Features
-- Automatic container updates
-- Configurable update schedule
-- Rolling restarts to minimize downtime
-- Automatic cleanup of old images
-- Logging integration with Loki
+Instead, every stack follows the reviewed update process in
+[docs/UPDATE_RUNBOOK.md](docs/UPDATE_RUNBOOK.md):
 
-## Prerequisites
-- Docker and Docker Compose installed
-- Docker socket accessible
-- Environment variables configured (see `watchtower/env.example`)
+1. Pick a reviewed target version (release notes; for Nextcloud: one major at
+   a time) and pin it via the stack's `*_VERSION` variables in `.env`.
+2. Create and verify a current backup of the stack (database dump, data and
+   config directories).
+3. Announce a maintenance window.
+4. Pull and recreate explicitly from the stack directory:
+   ```bash
+   docker compose -f docker-compose.<stack>.yml pull
+   docker compose -f docker-compose.<stack>.yml up -d
+   ```
+5. Run stack-specific migrations, verify the service, and follow the runbook's
+   rollback-or-restore decision if anything fails.
 
-## Configuration
-
-1. Set up environment variables:
-   - Go into the `watchtower` directory, copy `env.example` to `.env` and source it `source .env`
-   - Configure the following values by changing them in the `.env`:
-     - `WATCHTOWER_VERSION`: Watchtower version (default: latest)
-     - `RESTART_POLICY`: Container restart policy (default: unless-stopped)
-     - `SCHEDULE`: Cron expression for update checks (default: 0 0 5 * * *)
-     - (`TIMEZONE`: Your timezone (default: Europe/Berlin))
-     - (`WATCHTOWER_CLEANUP`: Remove old images (default: true))
-     - (`WATCHTOWER_ROLLING_RESTART`: Enable rolling restarts (default: true))
-
-## Deployment
-
-1. Start Watchtower:
-```bash
-docker compose -f docker-compose.watchtower.yml up -d
-```
-
-2. Verify the deployment:
-```bash
-docker compose -f docker-compose.watchtower.yml ps
-```
-
-## How It Works
-
-1. **Update Process**:
-   - Watchtower checks for new images at the scheduled time
-   - If updates are found, it pulls the new images
-   - Stops the old containers
-   - Starts new containers with the same configuration
-   - Removes old images if cleanup is enabled
-
-2. **Container Selection**:
-   - Watchtower updates all running containers by default
-   - Containers with specific version tags (e.g., `stable`, `v1.0.0`) are also updated
-   - To prevent updates, add the `--no-update` label to containers
-   - To prevent restarts, add the `--no-restart` label to containers
-   - Stopped containers are not updated
-
-3. **Rolling Restarts**:
-   - When enabled, containers are updated one at a time
-   - Helps maintain service availability during updates
-   - Particularly useful for multi-container applications
-
-## Check Logs
-
-```bash
-docker compose -f docker-compose.watchtower.yml logs
-```
-or
-```bash
-docker logs watchtower
-```
-
-## Troubleshooting
-
-1. Common issues:
-   - If updates aren't happening, check the schedule
-   - If containers aren't being updated, verify they use the `latest` tag
-   - If cleanup isn't working, check disk space
-   - If rolling restarts fail, check container dependencies
-
-2. Manual update trigger (from the watchtower folder):
-```bash
-docker compose -f docker-compose.watchtower.yml run --rm -v /var/run/docker.sock:/var/run/docker.sock watchtower --run-once
-```
+Update **notifications** arrive as reviewed dependency-update pull requests
+(GitHub Actions and Python test dependencies via Dependabot); container image
+version bumps will arrive the same way once image pinning is automated
+(issue #28). No scheduled component can autonomously replace production
+containers.
 
 # Jumphost Setup
 

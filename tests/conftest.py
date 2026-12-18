@@ -42,13 +42,19 @@ COMPOSE_IGNORED = ("docker-compose.override.yml",)
 
 
 def iter_compose_files(repo_root: Path) -> list[Path]:
-    """All stack compose files, excluding override/local files."""
+    """All stack compose files (including Docker Compose v2's default
+    ``compose.yaml`` naming), excluding override/local files. Policy tests
+    rely on this being exhaustive: a stack that is not discovered here is
+    not checked by any Layer A policy."""
     files = []
-    for path in sorted(repo_root.glob("*/docker-compose*.yml")):
-        if path.name in COMPOSE_IGNORED or path.name.endswith(".local.yml"):
+    for pattern in ("*/docker-compose*.yml", "*/docker-compose*.yaml", "*/compose.yml", "*/compose.yaml"):
+        files.extend(repo_root.glob(pattern))
+    result = []
+    for path in sorted(set(files)):
+        if path.name in COMPOSE_IGNORED or path.name.endswith(".local.yml") or path.name.endswith(".local.yaml"):
             continue
-        files.append(path)
-    return files
+        result.append(path)
+    return result
 
 
 def run(cmd: list[str], **kwargs) -> subprocess.CompletedProcess[str]:
