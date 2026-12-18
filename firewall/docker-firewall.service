@@ -1,0 +1,26 @@
+[Unit]
+Description=Restrict Docker-published ports to the approved external port matrix (DOCKER-USER)
+Documentation=https://github.com/MarcSchuh/Infrastructure/blob/main/docs/port-matrix.yml
+After=docker.service network-online.target
+Wants=network-online.target
+Requires=docker.service
+PartOf=docker.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+# Adjust the script path if you do not install it as /usr/local/sbin/docker-firewall.sh.
+ExecStart=/usr/local/sbin/docker-firewall.sh
+EnvironmentFile=/etc/default/docker-firewall
+# Only iptables/ip6tables/ip are needed; no filesystem writes.
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+
+[Install]
+WantedBy=multi-user.target

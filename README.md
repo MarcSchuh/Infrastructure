@@ -12,7 +12,7 @@ It aims to provide a lightweight introduction to these tools and demonstrate the
 
 The repository ships a test suite that validates the compose files and service configurations:
 
-* **Layer A (static checks, pure Python):** compose file naming conventions, network consistency (used ⊆ declared, no stale declarations), `env.example` coverage for every `${VAR}` reference, structural sanity (image/build present, healthchecks have a test command), Docker daemon access policy (no `docker.sock` or parent-directory mounts except the Watchtower stack's read-only socket proxy (#57), rootfs readers must mask `/run`, no package installs at container start)
+* **Layer A (static checks, pure Python):** compose file naming conventions, network consistency (used ⊆ declared, no stale declarations), `env.example` coverage for every `${VAR}` reference, structural sanity (image/build present, healthchecks have a test command), Docker daemon access policy (no `docker.sock` or parent-directory mounts except the Watchtower stack's read-only socket proxy (#57), rootfs readers must mask `/run`, no package installs at container start), port-exposure policy (compose ports ↔ `docs/port-matrix.yml` ↔ firewall allowlist, no internal-only Jitsi ports published, README UFW section documents the Docker bypass and all approved ports)
 * **Layer B (Docker CLI):** every compose file passes `docker compose config` with the environment assembled from the `env.example` templates
 * **Layer C (Docker daemon):** `nginx -t` for the shipped proxy configuration tree and for each service config individually, `promtool check config` for Prometheus, `loki -verify-config` for Loki
 
@@ -81,19 +81,67 @@ Using the root account is generally not recommended, therefore one should create
 This section describes the general server setup necessary for then deploying the services like Jitsi, Nextcloud and so on.
 
 ### Firewall Configuration
-1. Install and configure UFW:
+
+The authoritative list of externally reachable ports (protocol, bind address,
+purpose, owner) lives in [docs/port-matrix.yml](docs/port-matrix.yml).
+
+**Docker publishes container ports below UFW `INPUT`**: UFW rules do not
+restrict ports published by containers
+(<https://docs.docker.com/engine/network/packet-filtering-firewalls/#docker-and-ufw>).
+The firewall therefore has two layers:
+
+1. **UFW** for host-local services and as explicit documentation of all
+   approved ports (SSH, HTTP/HTTPS, Jitsi JVB media, jumphost):
 ```bash
 sudo apt install ufw
-sudo ufw allow 22/tcp
-sudo ufw allow 80
-sudo ufw allow 443
+sudo ufw allow 22/tcp      # host SSH
+sudo ufw allow 80/tcp      # proxy/nginx (HTTP)
+sudo ufw allow 443/tcp     # proxy/nginx (HTTPS)
+sudo ufw allow 10000/udp   # jitsi/jvb media
+sudo ufw allow 1234/tcp    # jumphost SSH endpoint
+sudo ufw allow 5678/tcp    # jumphost reverse tunnel endpoint
 sudo ufw enable
 ```
 
-2. Verify firewall status:
+2. **DOCKER-USER policy** for IPv4 and IPv6 (enforces the approved ports for
+   all Docker-published traffic; install the shipped service):
+```bash
+sudo cp firewall/env.example /etc/default/docker-firewall   # set WAN_INTERFACE
+sudo install -m 755 firewall/docker-firewall.sh /usr/local/sbin/docker-firewall.sh
+sudo cp firewall/docker-firewall.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now docker-firewall.service
+```
+   In the `DOCKER-USER` chain (iptables and ip6tables) it allows established
+   connections and the approved ports from the port matrix arriving on
+   `WAN_INTERFACE`, and drops everything else. Inter-container traffic
+   (`br-*`/`docker0`) is unaffected. The service runs `After=docker.service`
+   (`PartOf=docker.service`), so the rules are reapplied at every boot and
+   whenever Docker is restarted.
+
+   **Install this service only after completing the Docker Setup below** -
+   it requires a running Docker daemon.
+
+   **IPv6 note:** with Docker's default `userland-proxy=true` and IPv4-only
+   bridge networks, IPv6 connections to published ports are handled by the
+   host `docker-proxy` and pass through `INPUT`, where **UFW** enforces the
+   same approved port list (UFW manages IPv6 by default: `IPV6=yes` in
+   `/etc/default/ufw`). The shipped `ip6tables` DOCKER-USER rules implement
+   the identical policy and become the IPv6 enforcement point once the
+   Docker bridge networks are IPv6-enabled (`docker network create --ipv6`);
+   see the IPv6 decision in `docs/port-matrix.yml`.
+
+3. Verify firewall status:
 ```bash
 sudo ufw status
+sudo iptables -S DOCKER-USER
+sudo ip6tables -S DOCKER-USER
+systemctl status docker-firewall.service
 ```
+
+Internal-only ports (Jitsi Prosody 5222/5347/5280, Jitsi web 8000/8443,
+databases, ...) are not published at all; they communicate over the Docker
+networks.
 
 ### Fail2ban Setup (Recommended)
 1. Install fail2ban:
