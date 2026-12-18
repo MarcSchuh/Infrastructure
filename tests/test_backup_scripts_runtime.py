@@ -454,7 +454,9 @@ def test_failing_credential_cleanup_is_surfaced(toolchain):
 def readme_restore_block(stack: str) -> str:
     text = (REPO_ROOT / "README.md").read_text()
     start = text.index("# WordPress Setup") if stack == "wordpress" else text.index("# Nextcloud Setup")
-    end = text.index("# Nextcloud Setup") if stack == "wordpress" else text.index("# Watchtower Setup")
+    # End at the next top-level heading (robust against README sections
+    # added/removed by other PRs, e.g. #24 removing the Watchtower section).
+    end = text.index("# Nextcloud Setup") if stack == "wordpress" else text.index("\n# ", start + 1) + 1
     section = text[start:end]
     for match in re.finditer(r"```bash\n(.*?)```", section, re.S):
         block = textwrap.dedent(match.group(1))

@@ -40,7 +40,10 @@ def readme_section(stack: str) -> str:
         end = text.index("# Nextcloud Setup")
     else:
         start = text.index("# Nextcloud Setup")
-        end = text.index("# Watchtower Setup")
+        # Section ends at the next top-level heading, so the test keeps
+        # working when other PRs add or remove README sections (e.g. #24
+        # removes the Watchtower section between Nextcloud and Boinc).
+        end = text.index("\n# ", start + 1) + 1
     return text[start:end]
 
 
