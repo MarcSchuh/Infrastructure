@@ -7,7 +7,7 @@ services:
     env_file:
       - .env
     environment:
-      - WATCHTOWER_SCHEDULE=${SCHEDULE:-0 0 5 * * *}
+      - WATCHTOWER_SCHEDULE=${SCHEDULE:-10 13 * * * *}
       - TZ=${TIMEZONE:-Europe/Berlin}
       - WATCHTOWER_CLEANUP=${WATCHTOWER_CLEANUP:-true}
       - WATCHTOWER_ROLLING_RESTART=${WATCHTOWER_ROLLING_RESTART:-false}
