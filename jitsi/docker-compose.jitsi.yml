@@ -4,10 +4,8 @@ services:
     image: jitsi/prosody:${JITSI_VERSION:-stable}
     container_name: ${PROSODY_CONTAINER_NAME:-jitsi_prosody}
     restart: ${RESTART_POLICY:-unless-stopped}
-    ports:
-      - "5222:5222"
-      - "5347:5347"
-      - "5280:5280"
+    # Internal only: clients reach Prosody through the web container
+    # (BOSH/WebSocket proxied by nginx); no published ports.
     volumes:
       - ${CONFIG_DIR}/prosody:/config
     env_file:
@@ -94,9 +92,8 @@ services:
       - .env
     networks:
       - jitsi_network
-    ports:
-      - "${HTTP_PORT:-8000}:80"
-      - "${HTTPS_PORT:-8443}:443"
+    # Internal only: nginx proxies HTTP(S) to http://web:80 over
+    # jitsi_network (see proxy/jitsi.conf); no published ports.
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:80/http-bind"]
       interval: 15s

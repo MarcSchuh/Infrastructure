@@ -1,0 +1,25 @@
+[Unit]
+Description=Renew Let's Encrypt certificates, reload nginx and verify expiry
+Documentation=https://github.com/MarcSchuh/Infrastructure/blob/main/docs/UPDATE_RUNBOOK.md
+After=network-online.target docker.service
+Wants=network-online.target
+# Requisite (not Requires): if Docker was deliberately stopped (maintenance,
+# post-incident), the scheduled renewal fails loudly instead of starting the
+# daemon - and with it every restart-policy container - behind the operator's
+# back (issue #24 acceptance criterion).
+Requisite=docker.service
+
+[Service]
+Type=oneshot
+# Adjust the path to match this repository's checkout location.
+ExecStart=/opt/Infrastructure/proxy/scripts/renew-certificates.sh
+# Hardening: the script only needs the docker CLI/socket and the certificate
+# directories. Keep ProtectHome unset - NGINX_DATA_DIR may live under /home.
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
