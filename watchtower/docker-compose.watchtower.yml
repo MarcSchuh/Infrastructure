@@ -6,13 +6,16 @@ services:
     restart: ${RESTART_POLICY:-unless-stopped}
     env_file:
       - .env
-    volumes:
-      - /var/run/docker.sock:/var/run/docker.sock:ro
     environment:
       - WATCHTOWER_SCHEDULE=${SCHEDULE:-10 13 * * * *}
       - TZ=${TIMEZONE:-Europe/Berlin}
       - WATCHTOWER_CLEANUP=${WATCHTOWER_CLEANUP:-true}
       - WATCHTOWER_ROLLING_RESTART=${WATCHTOWER_ROLLING_RESTART:-false}
+      # No Docker socket mount: all daemon access goes through the socket
+      # proxy below, which whitelists the API sections Watchtower needs.
+      - DOCKER_HOST=tcp://socket-proxy:2375
+    depends_on:
+      - socket-proxy
     # logging:
     #   driver: "loki"
     #   options:
@@ -22,3 +25,39 @@ services:
     #     loki-external-labels: "container_name={{.Name}},service=watchtower"
     #     loki-timeout: "10s"
     #     loki-tenant-id: "watchtower"
+
+  # Whitelisting proxy in front of the Docker socket. It is the only
+  # container with socket access; Watchtower talks to it over the
+  # compose-internal network via DOCKER_HOST and has no socket mount.
+  # Only the API sections Watchtower needs are enabled: container
+  # list/inspect/create/rename/remove (CONTAINERS), start/stop/kill
+  # (ALLOW_*), image pull/inspect/remove for cleanup (IMAGES) and
+  # network connect/disconnect used when recreating multi-network
+  # containers (NETWORKS). POST=1 also enables the DELETE method
+  # needed for container/image removal. Everything else (exec, build,
+  # swarm, secrets, auth, system, volumes, ...) stays denied.
+  # Deliberately no ports section: the proxy is reachable only inside
+  # this compose network, never on the host.
+  socket-proxy:
+    image: tecnativa/docker-socket-proxy:latest
+    container_name: ${SOCKET_PROXY_CONTAINER_NAME:-socket-proxy}
+    restart: ${RESTART_POLICY:-unless-stopped}
+    labels:
+      # Never let Watchtower update the proxy: the non-rolling update flow
+      # stops all stale containers first, which would cut Watchtower's own
+      # API connection and leave the remaining containers stopped. Update
+      # the proxy manually with docker compose pull && up -d instead.
+      - com.centurylinklabs.watchtower.enable=false
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    environment:
+      - CONTAINERS=1
+      - IMAGES=1
+      - NETWORKS=1
+      - POST=1
+      - ALLOW_START=1
+      - ALLOW_STOP=1
+      - ALLOW_RESTARTS=1
+      - EVENTS=1
+      - PING=1
+      - VERSION=1
