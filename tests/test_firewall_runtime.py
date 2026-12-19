@@ -81,8 +81,8 @@ EXPECTED_RULES = [
     "-A DOCKER-USER -i eth0 -j DROP",
     "-I DOCKER-USER 1 -i eth0 -p tcp -m conntrack --ctorigdstport 80 -j RETURN",
     "-I DOCKER-USER 1 -i eth0 -p tcp -m conntrack --ctorigdstport 443 -j RETURN",
-    "-I DOCKER-USER 1 -i eth0 -p tcp -m conntrack --ctorigdstport 1234 -j RETURN",
-    "-I DOCKER-USER 1 -i eth0 -p tcp -m conntrack --ctorigdstport 5678 -j RETURN",
+    "-I DOCKER-USER 1 -i eth0 -p tcp -m conntrack --ctorigdstport 2222 -j RETURN",
+    "-I DOCKER-USER 1 -i eth0 -p tcp -m conntrack --ctorigdstport 2223 -j RETURN",
     "-I DOCKER-USER 1 -i eth0 -p udp -m conntrack --ctorigdstport 10000 -j RETURN",
     "-I DOCKER-USER 1 -i eth0 -m conntrack --ctstate ESTABLISHED,RELATED -j RETURN",
 ]
