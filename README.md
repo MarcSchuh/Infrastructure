@@ -644,11 +644,13 @@ Watchtower automatically updates your Docker containers when new versions are av
 - Configurable update schedule
 - Rolling restarts to minimize downtime
 - Automatic cleanup of old images
+- Email notifications when a run updated or failed containers
 - Logging integration with Loki
+- Docker API access restricted to the endpoints Watchtower needs through a socket proxy
 
 ## Prerequisites
 - Docker and Docker Compose installed
-- Docker socket accessible
+- Docker socket accessible (mounted read-only into the socket proxy only, not into Watchtower)
 - Environment variables configured (see `watchtower/env.example`)
 
 ## Configuration
@@ -662,6 +664,10 @@ Watchtower automatically updates your Docker containers when new versions are av
      - (`TIMEZONE`: Your timezone (default: Europe/Berlin))
      - (`WATCHTOWER_CLEANUP`: Remove old images (default: true))
      - (`WATCHTOWER_ROLLING_RESTART`: Enable rolling restarts (default: true))
+2. Configure update notifications (email, see `watchtower/env.example`):
+   - `WATCHTOWER_NOTIFICATIONS`: notification type - set to `email` to enable, leave empty to disable
+   - `WATCHTOWER_NOTIFICATION_EMAIL_*`: SMTP server, port, credentials, sender and recipient for the update reports
+   - `WATCHTOWER_NOTIFICATION_REPORT`: send a session report; it is only mailed when a run updated or failed containers, so no-op runs stay silent
 
 ## Deployment
 
@@ -691,7 +697,16 @@ docker compose -f docker-compose.watchtower.yml ps
    - To prevent restarts, add the `--no-restart` label to containers
    - Stopped containers are not updated
 
-3. **Rolling Restarts**:
+3. **Docker Access (socket proxy)**:
+   - Watchtower itself does not mount the Docker socket
+   - It connects to the daemon through the `socket-proxy` service (`DOCKER_HOST=tcp://socket-proxy:2375`) over the internal compose network
+   - The proxy is the only container holding the socket (read-only mount) and publishes no ports
+   - The proxy whitelists only the API sections Watchtower needs: containers (list/inspect/create/rename/remove), start/stop/kill, images (pull/inspect/remove) and network connect/disconnect for recreating multi-network containers
+   - Everything else (exec, build, swarm, secrets, auth, volumes, ...) is denied by the proxy
+   - The proxy itself is excluded from Watchtower updates (`com.centurylinklabs.watchtower.enable=false`): stopping it mid-run would abort the update session. Update it manually via `docker compose -f docker-compose.watchtower.yml pull && docker compose -f docker-compose.watchtower.yml up -d`
+   - **Residual risk (deliberate trade-off):** the proxy restricts which API *sections* are reachable, not which *actions* run inside them - with write access enabled (container create/remove, start/stop, image pull), a compromised Watchtower container can still create and start arbitrary containers, including privileged ones. The network isolation (no published ports, proxy network shared with Watchtower only) limits the blast radius; the strict alternative would be monitor-only mode (notifications without applying updates).
+
+4. **Rolling Restarts**:
    - When enabled, containers are updated one at a time
    - Helps maintain service availability during updates
    - Particularly useful for multi-container applications
@@ -712,11 +727,12 @@ docker logs watchtower
    - If updates aren't happening, check the schedule
    - If containers aren't being updated, verify they use the `latest` tag
    - If cleanup isn't working, check disk space
+   - If updates fail with `403 Forbidden`, the socket proxy is blocking an API section; check whether a feature needs an additional whitelist entry in `watchtower/docker-compose.watchtower.yml`
    - If rolling restarts fail, check container dependencies
 
 2. Manual update trigger (from the watchtower folder):
 ```bash
-docker compose -f docker-compose.watchtower.yml run --rm -v /var/run/docker.sock:/var/run/docker.sock watchtower --run-once
+docker compose -f docker-compose.watchtower.yml run --rm watchtower --run-once
 ```
 
 # Jumphost Setup
