@@ -41,6 +41,38 @@ services:
     #     loki-timeout: "10s"
     #     loki-tenant-id: "nextcloud"
 
+  nextcloud_whiteboard:
+    image: ghcr.io/nextcloud-releases/whiteboard:release
+    container_name: nextcloud_whiteboard
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      - NEXTCLOUD_URL=${NEXTCLOUD_URL}
+      - JWT_SECRET_KEY=${WHITEBOARD_JWT_SECRET}
+    networks:
+      - nextcloud_network
+      - proxy_network
+    expose:
+      - "3002"
+
+  collabora:
+    image: collabora/code:latest
+    container_name: collabora
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      - domain=${NEXTCLOUD_DOMAIN}
+      - DONT_GEN_SSL_CERT=true
+      - extra_params=--o:ssl.enable=false --o:ssl.termination=true
+    networks:
+      - proxy_network
+    expose:
+      - "9980"
+    cap_add:
+      - MKNOD
+
   nextcloud_db:
     image: mariadb:${MARIADB_VERSION}
     container_name: ${NEXTCLOUD_DB_CONTAINER_NAME:-nextcloud_db}
