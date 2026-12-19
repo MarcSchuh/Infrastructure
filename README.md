@@ -12,7 +12,7 @@ It aims to provide a lightweight introduction to these tools and demonstrate the
 
 The repository ships a test suite that validates the compose files and service configurations:
 
-* **Layer A (static checks, pure Python):** compose file naming conventions, network consistency (used ⊆ declared, no stale declarations), `env.example` coverage for every `${VAR}` reference, structural sanity (image/build present, `docker.sock` mounts read-only, healthchecks have a test command)
+* **Layer A (static checks, pure Python):** compose file naming conventions, network consistency (used ⊆ declared, no stale declarations), `env.example` coverage for every `${VAR}` reference, structural sanity (image/build present, healthchecks have a test command), Docker daemon access policy (no `docker.sock` or parent-directory mounts except the Watchtower stack's read-only socket proxy (#57), rootfs readers must mask `/run`, no package installs at container start), port-exposure policy (compose ports ↔ `docs/port-matrix.yml` ↔ firewall allowlist, no internal-only Jitsi ports published, README UFW section documents the Docker bypass and all approved ports)
 * **Layer B (Docker CLI):** every compose file passes `docker compose config` with the environment assembled from the `env.example` templates
 * **Layer C (Docker daemon):** `nginx -t` for the shipped proxy configuration tree and for each service config individually, `promtool check config` for Prometheus, `loki -verify-config` for Loki
 
@@ -81,19 +81,92 @@ Using the root account is generally not recommended, therefore one should create
 This section describes the general server setup necessary for then deploying the services like Jitsi, Nextcloud and so on.
 
 ### Firewall Configuration
-1. Install and configure UFW:
+
+The authoritative list of externally reachable ports (protocol, bind address,
+purpose, owner) lives in [docs/port-matrix.yml](docs/port-matrix.yml).
+
+**Docker publishes container ports below UFW `INPUT`**: UFW rules do not
+restrict ports published by containers
+(<https://docs.docker.com/engine/network/packet-filtering-firewalls/#docker-and-ufw>).
+The firewall therefore has two layers:
+
+1. **UFW** for host-local services and as explicit documentation of all
+   approved ports (SSH, HTTP/HTTPS, Jitsi JVB media, jumphost):
 ```bash
 sudo apt install ufw
-sudo ufw allow 22/tcp
-sudo ufw allow 80
-sudo ufw allow 443
+sudo ufw allow 22/tcp      # host SSH
+sudo ufw allow 80/tcp      # proxy/nginx (HTTP)
+sudo ufw allow 443/tcp     # proxy/nginx (HTTPS)
+sudo ufw allow 10000/udp   # jitsi/jvb media
+sudo ufw allow 2222/tcp    # jumphost SSH endpoint
+sudo ufw allow 2223/tcp    # jumphost reverse tunnel endpoint
 sudo ufw enable
 ```
 
-2. Verify firewall status:
+2. **DOCKER-USER policy** for IPv4 and IPv6 (enforces the approved ports for
+   all Docker-published traffic; install the shipped service):
+```bash
+sudo cp firewall/env.example /etc/default/docker-firewall   # set WAN_INTERFACE
+sudo install -m 755 firewall/docker-firewall.sh /usr/local/sbin/docker-firewall.sh
+sudo cp firewall/docker-firewall.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now docker-firewall.service
+```
+   In the `DOCKER-USER` chain (iptables and ip6tables) it allows established
+   connections and the approved ports from the port matrix arriving on
+   `WAN_INTERFACE`, and drops everything else. Inter-container traffic
+   (`br-*`/`docker0`) is unaffected. The service runs `After=docker.service`
+   (`PartOf=docker.service`), so the rules are reapplied at every boot and
+   whenever Docker is restarted.
+
+   **Install this service only after completing the Docker Setup below** -
+   it requires a running Docker daemon.
+
+   **IPv6 note:** with Docker's default `userland-proxy=true` and IPv4-only
+   bridge networks, IPv6 connections to published ports are handled by the
+   host `docker-proxy` and pass through `INPUT`, where **UFW** enforces the
+   same approved port list (UFW manages IPv6 by default: `IPV6=yes` in
+   `/etc/default/ufw`). The shipped `ip6tables` DOCKER-USER rules implement
+   the identical policy and become the IPv6 enforcement point once the
+   Docker bridge networks are IPv6-enabled (`docker network create --ipv6`);
+   see the IPv6 decision in `docs/port-matrix.yml`.
+
+3. Verify firewall status:
 ```bash
 sudo ufw status
+sudo iptables -S DOCKER-USER
+sudo ip6tables -S DOCKER-USER
+systemctl status docker-firewall.service
 ```
+
+Internal-only ports (Jitsi Prosody 5222/5347/5280, Jitsi web 8000/8443,
+databases, ...) are not published at all; they communicate over the Docker
+networks.
+
+### Reverse Tunnel (Backup Server Access)
+
+The backup server at home sits behind the ISP's firewall (no inbound port
+forwarding possible). It therefore dials **out** to the jumphost and binds a
+remote forward there; external clients reach the backup server through it:
+
+```text
+backup server (home, behind ISP NAT)
+   -- ssh -R 2223:localhost:22 jumphost@<ssh.example.com> -p 2222 -->
+jumphost container   (sshd listener on container port JUMP_PORT, published 1:1)
+   <-- ssh -p 2223 ssh-hook@<ssh.example.com>   (from anywhere)
+backup server sshd   (the `ssh-hook` account lives THERE, not on the jumphost)
+```
+
+Consequences to remember:
+
+- `JUMP_PORT` must stay **1:1** (host == container port): the `-R` bind
+  port is chosen by the tunnel client against the jumphost's *container*
+  port, and the publication forwards to exactly that listener.
+- Nothing listens on `JUMP_PORT` while the tunnel is disconnected —
+  `Connection refused` on that port is a **runtime** condition, not a
+  mapping bug.
+- The host key presented on `JUMP_PORT` is the **backup server's**, not
+  the jumphost's.
 
 ### Fail2ban Setup (Recommended)
 1. Install fail2ban:
@@ -176,6 +249,13 @@ cp ./proxy/jitsi.conf ${NGINX_DATA_DIR}/config/services-config
 ```bash
 chmod -R 755 ${NGINX_DATA_DIR}
 ```
+   `certbot-etc` contains the ACME account data and the certificate private
+   keys and must stay readable by root only (the root-run nginx container
+   mounts it read-only; the renewal script re-applies this after every
+   renewal):
+```bash
+sudo chmod -R go-rwx ${NGINX_DATA_DIR}/certbot-etc
+```
 
 4. The proxy, Jitsi and Nextcloud require an external network:
 ```bash
@@ -238,6 +318,59 @@ ssl_certificate_key /etc/letsencrypt/live/<jitsi.example.com>/privkey.pem;
 ```bash
 docker restart nginx_reverse_proxy
 ```
+
+## Certificate Renewal
+
+Certificate renewal runs on the **host** through a systemd timer - no
+container has access to the Docker daemon. The shipped timer calls
+`proxy/scripts/renew-certificates.sh`, which:
+
+1. renews all certificates via the one-shot certbot service
+   (`docker compose -f docker-compose.proxy.yml run --rm certbot renew --webroot ...`),
+2. restricts `certbot-etc` (ACME account data, private keys) to root,
+3. reloads nginx gracefully (`nginx -t` first, then `nginx -s reload`) - no
+   restart, so proxied sites stay available,
+4. verifies every certificate is still valid for at least 21 days
+   (`CERTBOT_EXPIRY_WARN_DAYS` in `proxy/.env`).
+
+**Installation** (adjust `ExecStart` in `proxy/systemd/certbot-renew.service`
+to your repository checkout path first, and make sure `NGINX_DATA_DIR` in
+`proxy/.env` is an absolute path - the systemd service has no `HOME`, so
+`~/...` values are rejected with an explicit error):
+```bash
+sudo cp proxy/systemd/certbot-renew.service proxy/systemd/certbot-renew.timer /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now certbot-renew.timer
+```
+
+**Verification:**
+```bash
+systemctl list-timers certbot-renew.timer
+sudo systemctl start certbot-renew.service   # manual run, e.g. right after setup
+systemctl status certbot-renew.service
+```
+
+**Migration from the old sidecar:** deploying the new proxy compose file does
+not automatically remove the previous `certbot-renew` sidecar -
+`docker compose up -d` only warns about orphans. Remove it explicitly,
+otherwise the container keeps running with its Docker socket mount:
+`docker rm -f certbot_renew` (name from
+`${CERTBOT_RENEW_CONTAINER_NAME:-certbot_renew}`), or run
+`docker compose up -d --remove-orphans`.
+
+If Docker was deliberately stopped (maintenance, post-incident), the
+scheduled renewal **fails loudly** (`Requisite=docker.service`: the unit
+refuses to start and shows up in `systemctl --failed`) instead of silently
+starting the daemon - and with it every `restart:` container - on its own.
+
+**Alerts:** renewal failures, failed reloads and certificates that still
+expire within the warning threshold make the service fail with an explicit
+`ERROR:` line in the journal (`journalctl -u certbot-renew.service`) and
+mark the unit failed (`systemctl --failed`). With a local MTA installed
+(`sendmail` in the search path) the script additionally mails the alert to
+`root` - install one (and route root mail to a human) if nobody monitors
+`systemctl --failed` regularly. Without an MTA, the journal and failed unit
+are the only notification channels.
 
 ## User Management
 
@@ -382,18 +515,47 @@ docker restart nginx_reverse_proxy
    - Set up your theme
    - Configure permalinks
 
-> **Note**: WordPress and MariaDB containers will be automatically updated by Watchtower when new versions are available. No manual update is required.
+> **Note**: The WordPress container is automatically updated by Watchtower when new versions are available. No manual update is required. MariaDB is pinned to a major series (`MARIADB_VERSION`, currently `13.1`): Watchtower still applies patch-level updates automatically, but MariaDB major upgrades are performed manually with a verified database backup.
 
 ## Maintenance
 
 1. Database backup:
+
+   Run the backup script from the `wordpress` folder (optionally set `BACKUP_DIR` to choose where the backup is written, default: current directory):
 ```bash
-docker exec wordpress_db mariadb -u root -p${ROOT_PASSWORD} ${DB_NAME} > backup.sql
+./backup_db.sh
 ```
 
+   The script creates a logical dump with `mariadb-dump` (`--single-transaction --quick --routines --triggers --events`, i.e. a consistent InnoDB snapshot without table locks, including routines, triggers and events) and writes it with mode 600 to `wordpress_db_backup_<timestamp>.sql`. The backup is only kept if `mariadb-dump` succeeded **and** the dump ends with mariadb-dump's `Dump completed on ...` footer; failed or interrupted dumps are deleted and the script exits non-zero.
+
+   Credentials never appear in shell history or the process list: `docker exec` inherits the container environment, so the script reads the root password from the container's own `MYSQL_ROOT_PASSWORD` variable (`ROOT_PASSWORD` from `wordpress/.env`) into a protected defaults file (`umask 077`) inside the `wordpress_db` container, passes it to `mariadb-dump` via `--defaults-extra-file` and deletes it afterwards.
+
+   Verify a backup before you rely on it by restoring it into a throwaway database: create one first (`CREATE DATABASE restore_test;` via the same `mariadb --defaults-extra-file=... -e` call shown above), import the dump with `"$MYSQL_DATABASE"` replaced by the throwaway name, check a few application tables and rows, then drop the throwaway database again.
+
 2. Restore from backup:
+
+   Restoring drops and recreates all tables of the database (`DB_NAME`), replacing its current content. Verify the dump first (`tail -n 1 <backup>` must end with the `-- Dump completed on ...` marker) and run the following commands as one block:
 ```bash
-docker exec -i wordpress_db mariadb -u root -p${ROOT_PASSWORD} ${DB_NAME} < backup.sql
+# Create a protected credentials file inside the container (same mechanism as the backup).
+docker exec -i wordpress_db sh <<'EOF'
+umask 077
+set -C
+case "$MYSQL_ROOT_PASSWORD" in *\"*|*\\*)
+  echo "ERROR: ROOT_PASSWORD must not contain a double quote or backslash" >&2
+  exit 78
+esac
+printf '[client]\nuser=root\npassword="%s"\n' "$MYSQL_ROOT_PASSWORD" > /var/tmp/restore.cnf
+EOF
+
+# Import the dump into the database configured for the container (DB_NAME)
+# and always remove the credentials file afterwards.
+if docker exec -i wordpress_db sh -c 'exec mariadb --defaults-extra-file=/var/tmp/restore.cnf "$MYSQL_DATABASE"' < wordpress_db_backup_YYYY-MM-DD_HHMMSS.sql; then
+  docker exec wordpress_db rm -f /var/tmp/restore.cnf
+  echo "Restore OK"
+else
+  docker exec wordpress_db rm -f /var/tmp/restore.cnf
+  echo "ERROR: restore failed" >&2
+fi
 ```
 
 ## Troubleshooting
@@ -434,7 +596,8 @@ This section describes how to set up Nextcloud with MariaDB, Redis, and fail2ban
         - `ROOT_PASSWORD`: MariaDB root password
         - `REDIS_PASSWORD`
     - Other relevant settings include:
-        - `NEXTCLOUD_VERSION`: Nextcloud version (default: latest)
+        - `NEXTCLOUD_VERSION`: Nextcloud version (default: latest) - pin to the major series you run (e.g. `31`), so Watchtower only applies in-series updates; bump the major manually, one at a time
+        - `MARIADB_VERSION`: MariaDB major-series pin (default: 11.4, the LTS series of the reference deployment) - Watchtower still applies patch-level updates, major upgrades are manual
         - `DB_NAME`: Database name
         - `DB_USER`: Database user
         - `PHP_UPLOAD_LIMIT`: Maximum upload size (default: 16GB)
@@ -563,7 +726,7 @@ docker restart nginx_reverse_proxy
     - Set up email server via the `Administration Settings / Basic Settings` after logging in to your nextcloud instance.
     - Under 'Administration Settings' go to 'Overview' (on the left side) and check/fix the 'Security & setup warnings'
 
-> **Note**: Nextcloud containers will be automatically updated by Watchtower when new versions are available. No manual update is required.
+> **Note**: The Nextcloud containers are automatically updated by Watchtower when new versions are available. No manual update is required. MariaDB is pinned to a major series (`MARIADB_VERSION`, currently `11.4`, an LTS series): Watchtower still applies patch-level updates automatically, but MariaDB major upgrades are performed manually with a verified database backup.
 
 ## Maintenance
 
@@ -600,20 +763,51 @@ docker restart nginx_reverse_proxy
     ``` 
 
 4. Database backup:
+
+    Run the backup script from the `nextcloud` folder (optionally set `BACKUP_DIR` to choose where the backup is written, default: current directory):
     ```bash
-    # Enable maintenance mode
-    docker exec -u www-data nextcloud_app php occ maintenance:mode --on
-
-    # Create database backup
-    docker exec nextcloud_db mariadb -u root -p${ROOT_PASSWORD} ${DB_NAME} > backup.sql
-
-    # Disable maintenance mode
-    docker exec -u www-data nextcloud_app php occ maintenance:mode --off
+    ./backup_db.sh
     ```
 
+    The script uses the same dump mode and credential handling as the WordPress backup (`mariadb-dump --single-transaction --quick --routines --triggers --events`, protected defaults file created inside the `nextcloud_db` container from its own environment - the root password never appears in shell history or the process list, see "WordPress Setup" -> "Maintenance").
+
+    In addition, it puts Nextcloud into maintenance mode for the duration of the dump so no session writes to the database mid-backup. An EXIT trap guarantees maintenance mode is switched off again afterwards - also when the dump fails or the script is interrupted (Ctrl-C/SIGTERM). Only if maintenance mode was already enabled before the backup does the script leave it enabled. (If the script is killed with SIGKILL, the trap cannot run; disable maintenance mode manually: `docker exec -u www-data nextcloud_app php occ maintenance:mode --off`.)
+
+    The backup is only kept if `mariadb-dump` succeeded **and** the dump ends with mariadb-dump's `Dump completed on ...` footer; failed or interrupted dumps are deleted and the script exits non-zero.
+
 5. Restore from backup:
+
+    Restoring drops and recreates all tables of the database (`DB_NAME`), replacing its current content. Verify the dump first (`tail -n 1 <backup>` must end with the `-- Dump completed on ...` marker), put Nextcloud into maintenance mode for the duration of the restore, then run the following commands as one block:
     ```bash
-    docker exec -i nextcloud_db mariadb -u root -p${ROOT_PASSWORD} ${DB_NAME} < backup.sql
+    # Block logins and writes during the restore.
+    docker exec -u www-data nextcloud_app php occ maintenance:mode --on
+
+    # Create a protected credentials file inside the container (same mechanism as the backup).
+    docker exec -i nextcloud_db sh <<'EOF'
+    umask 077
+    set -C
+    case "$MYSQL_ROOT_PASSWORD" in *\"*|*\\*)
+      echo "ERROR: ROOT_PASSWORD must not contain a double quote or backslash" >&2
+      exit 78
+    esac
+    printf '[client]\nuser=root\npassword="%s"\n' "$MYSQL_ROOT_PASSWORD" > /var/tmp/restore.cnf
+    EOF
+
+    # Import the dump into the database configured for the container (DB_NAME).
+    # The credentials file is removed in both cases; Nextcloud only goes back
+    # online after a successful restore. If the import fails, Nextcloud stays
+    # in maintenance mode so no client works against a half-restored database
+    # - investigate, re-run the import (or restore another backup) and only
+    # then disable it manually:
+    #   docker exec -u www-data nextcloud_app php occ maintenance:mode --off
+    if docker exec -i nextcloud_db sh -c 'exec mariadb --defaults-extra-file=/var/tmp/restore.cnf "$MYSQL_DATABASE"' < nextcloud_db_backup_YYYY-MM-DD_HHMMSS.sql; then
+      docker exec nextcloud_db rm -f /var/tmp/restore.cnf
+      docker exec -u www-data nextcloud_app php occ maintenance:mode --off
+      echo "Restore OK"
+    else
+      docker exec nextcloud_db rm -f /var/tmp/restore.cnf
+      echo "ERROR: restore failed - Nextcloud remains in maintenance mode (see above)" >&2
+    fi
     ```
 
 ## Security
@@ -640,11 +834,20 @@ docker restart nginx_reverse_proxy
    - If SSL doesn't work, check certificate paths and permissions
    - If background jobs fail, check cron container logs
    - If Redis connection fails, verify Redis password
-   - If database access fails, ensure proper permissions:
+   - If database access fails, ensure proper permissions (uses the same protected credentials file as the backup, so the root password never appears on the command line or in shell history):
      ```bash
-     # Grant all privileges to the Nextcloud user
-     docker exec nextcloud_db mariadb -u root -p${ROOT_PASSWORD} -e "GRANT ALL PRIVILEGES ON ${DB_NAME}.* TO '${DB_USER}'@'%';"
-     docker exec nextcloud_db mariadb -u root -p${ROOT_PASSWORD} -e "FLUSH PRIVILEGES;"
+     docker exec -i nextcloud_db sh <<'EOF'
+     umask 077
+     set -C
+     case "$MYSQL_ROOT_PASSWORD" in *\"*|*\\*)
+       echo "ERROR: ROOT_PASSWORD must not contain a double quote or backslash" >&2
+       exit 78
+     esac
+     printf '[client]\nuser=root\npassword="%s"\n' "$MYSQL_ROOT_PASSWORD" > /var/tmp/admin.cnf
+     mariadb --defaults-extra-file=/var/tmp/admin.cnf \
+       -e "GRANT ALL PRIVILEGES ON \`$MYSQL_DATABASE\`.* TO '$MYSQL_USER'@'%'; FLUSH PRIVILEGES;"
+     rm -f /var/tmp/admin.cnf
+     EOF
      ```
 
 ## Migration Notes
@@ -671,10 +874,11 @@ Watchtower automatically updates your Docker containers when new versions are av
 - Rolling restarts to minimize downtime
 - Automatic cleanup of old images
 - Logging integration with Loki
+- Docker API access restricted to the endpoints Watchtower needs through a socket proxy
 
 ## Prerequisites
 - Docker and Docker Compose installed
-- Docker socket accessible
+- Docker socket accessible (mounted read-only into the socket proxy only, not into Watchtower)
 - Environment variables configured (see `watchtower/env.example`)
 
 ## Configuration
@@ -713,11 +917,21 @@ docker compose -f docker-compose.watchtower.yml ps
 2. **Container Selection**:
    - Watchtower updates all running containers by default
    - Containers with specific version tags (e.g., `stable`, `v1.0.0`) are also updated
+   - Pinned major-series tags (e.g. `mariadb:13.1`) still receive patch-level updates automatically; bumping the major series is a deliberate, manual change
    - To prevent updates, add the `--no-update` label to containers
    - To prevent restarts, add the `--no-restart` label to containers
    - Stopped containers are not updated
 
-3. **Rolling Restarts**:
+3. **Docker Access (socket proxy)**:
+   - Watchtower itself does not mount the Docker socket
+   - It connects to the daemon through the `socket-proxy` service (`DOCKER_HOST=tcp://socket-proxy:2375`) over the internal compose network
+   - The proxy is the only container holding the socket (read-only mount) and publishes no ports
+   - The proxy whitelists only the API sections Watchtower needs: containers (list/inspect/create/rename/remove), start/stop/kill, images (pull/inspect/remove) and network connect/disconnect for recreating multi-network containers
+   - Everything else (exec, build, swarm, secrets, auth, volumes, ...) is denied by the proxy
+   - The proxy itself is excluded from Watchtower updates (`com.centurylinklabs.watchtower.enable=false`): stopping it mid-run would abort the update session. Update it manually via `docker compose -f docker-compose.watchtower.yml pull && docker compose -f docker-compose.watchtower.yml up -d`
+   - **Residual risk (deliberate trade-off):** the proxy restricts which API *sections* are reachable, not which *actions* run inside them - with write access enabled (container create/remove, start/stop, image pull), a compromised Watchtower container can still create and start arbitrary containers, including privileged ones. The network isolation (no published ports, proxy network shared with Watchtower only) limits the blast radius; the strict alternative would be monitor-only mode (notifications without applying updates).
+
+4. **Rolling Restarts**:
    - When enabled, containers are updated one at a time
    - Helps maintain service availability during updates
    - Particularly useful for multi-container applications
@@ -736,13 +950,14 @@ docker logs watchtower
 
 1. Common issues:
    - If updates aren't happening, check the schedule
-   - If containers aren't being updated, verify they use the `latest` tag
+   - If containers aren't being updated, verify the image tag still receives upstream pushes - Watchtower also picks up digest changes on pinned tags such as `13.1`
    - If cleanup isn't working, check disk space
+   - If updates fail with `403 Forbidden`, the socket proxy is blocking an API section; check whether a feature needs an additional whitelist entry in `watchtower/docker-compose.watchtower.yml`
    - If rolling restarts fail, check container dependencies
 
 2. Manual update trigger (from the watchtower folder):
 ```bash
-docker compose -f docker-compose.watchtower.yml run --rm -v /var/run/docker.sock:/var/run/docker.sock watchtower --run-once
+docker compose -f docker-compose.watchtower.yml run --rm watchtower --run-once
 ```
 
 # Jumphost Setup

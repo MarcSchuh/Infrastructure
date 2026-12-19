@@ -30,9 +30,23 @@ services:
     container_name: ${NODE_EXPORTER_CONTAINER_NAME:-monitoring_node_exporter}
     restart: ${RESTART_POLICY:-unless-stopped}
     volumes:
-      - /proc:/host/proc:ro
-      - /sys:/host/sys:ro
-      - /:/rootfs:ro
+      # Long syntax so /run (Docker socket) can be masked inside the
+      # read-only rootfs view (tests/test_docker_daemon_access.py).
+      - type: bind
+        source: /proc
+        target: /host/proc
+        read_only: true
+      - type: bind
+        source: /sys
+        target: /host/sys
+        read_only: true
+      - type: bind
+        source: /
+        target: /rootfs
+        read_only: true
+      - type: tmpfs
+        target: /rootfs/run
+        read_only: true
     command:
       - '--path.procfs=/host/proc'
       - '--path.sysfs=/host/sys'
@@ -52,11 +66,29 @@ services:
     container_name: ${CADVISOR_CONTAINER_NAME:-monitoring_cadvisor}
     restart: ${RESTART_POLICY:-unless-stopped}
     volumes:
-      - /:/rootfs:ro
-      - /var/run:/var/run:ro
-      - /sys:/sys:ro
-      - /var/lib/docker/:/var/lib/docker:ro
-      - /dev/disk/:/dev/disk:ro
+      # No Docker API access: the former /var/run mount is removed, the tmpfs
+      # masks /run inside the rootfs view (tests/test_docker_daemon_access.py).
+      # Trade-off (raw cgroup metrics, no Docker names/labels):
+      # docs/UPDATE_RUNBOOK.md, Monitoring.
+      - type: bind
+        source: /
+        target: /rootfs
+        read_only: true
+      - type: tmpfs
+        target: /rootfs/run
+        read_only: true
+      - type: bind
+        source: /sys
+        target: /sys
+        read_only: true
+      - type: bind
+        source: /var/lib/docker
+        target: /var/lib/docker
+        read_only: true
+      - type: bind
+        source: /dev/disk
+        target: /dev/disk
+        read_only: true
     networks:
       - monitoring_network
     healthcheck:

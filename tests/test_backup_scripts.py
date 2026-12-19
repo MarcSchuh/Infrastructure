@@ -1,0 +1,155 @@
+"""Layer A: the documented database backup procedures must produce real
+dumps and must never expose credentials in command-line arguments.
+
+Regression guard for the P0 issue that replaced the non-functional
+``mariadb -p${ROOT_PASSWORD} ... > backup.sql`` examples: the interactive
+client never wrote a logical dump, failed dumps looked like valid backup
+files and the root password showed up in shell history and the process list.
+"""
+
+from __future__ import annotations
+
+import re
+import subprocess
+
+from conftest import REPO_ROOT
+
+README = REPO_ROOT / "README.md"
+SCRIPTS = {
+    "wordpress": REPO_ROOT / "wordpress" / "backup_db.sh",
+    "nextcloud": REPO_ROOT / "nextcloud" / "backup_db.sh",
+}
+
+# A password passed as a command-line argument of a database/redis client,
+# in every common spelling: -p$VAR, -p $VAR, -p"$VAR", -p${VAR},
+# --password=$VAR, --password "$VAR", redis-cli -a$VAR / -a "$VAR" (same
+# exposure as the backup commands: process list + history).
+# Tool-scoped per line, so mkdir -p ${DIR} or ssh -p ${PORT} never match.
+DB_TOOL_RE = re.compile(r"mariadb|mysql|redis-cli", re.IGNORECASE)
+PASSWORD_ARG_RE = re.compile(r"""(?:^|[\s\"'=,(])(?:-p|--password|-a)(?:[=\s\"']*\$|[\"']\s*\$)""")
+
+
+def password_arg_lines(text: str) -> list:
+    return [
+        line for line in text.splitlines()
+        if DB_TOOL_RE.search(line) and PASSWORD_ARG_RE.search(line)
+    ]
+
+DUMP_FLAGS = (
+    "--single-transaction",
+    "--quick",
+    "--routines",
+    "--triggers",
+    "--events",
+)
+
+
+def readme_section(stack: str) -> str:
+    text = README.read_text()
+    if stack == "wordpress":
+        start = text.index("# WordPress Setup")
+        end = text.index("# Nextcloud Setup")
+    else:
+        start = text.index("# Nextcloud Setup")
+        # Section ends at the next top-level heading, so the test keeps
+        # working when other PRs add or remove README sections (e.g. #24
+        # removes the Watchtower section between Nextcloud and Boinc).
+        end = text.index("\n# ", start + 1) + 1
+    return text[start:end]
+
+
+def test_backup_scripts_exist_executable_and_pass_posix_syntax_check():
+    for stack, script in SCRIPTS.items():
+        assert script.is_file(), f"{stack}: missing {script.relative_to(REPO_ROOT)}"
+        assert script.stat().st_mode & 0o111, f"{stack}: {script.name} is not executable"
+        assert script.read_text().splitlines()[0] == "#!/bin/sh", f"{stack}: bad shebang"
+        result = subprocess.run(["sh", "-n", str(script)], capture_output=True, text=True)
+        assert result.returncode == 0, f"{stack}: sh -n failed: {result.stderr}"
+
+
+def test_scripts_dump_with_consistent_mode_and_protected_credentials_file():
+    for stack, script in SCRIPTS.items():
+        text = script.read_text()
+        assert not password_arg_lines(text), f"{stack}: password used as CLI argument"
+        assert "mariadb-dump" in text, f"{stack}: no mariadb-dump invocation"
+        assert "--defaults-extra-file" in text, f"{stack}: credentials not passed via defaults file"
+        assert "umask 077" in text, f"{stack}: credentials file not protected"
+        for flag in DUMP_FLAGS:
+            assert flag in text, f"{stack}: dump mode missing {flag}"
+
+
+def test_scripts_stage_dumps_and_publish_atomically():
+    """The dump must never be written to the final backup path before it has
+    been validated: interrupted dumps would otherwise leave partial files
+    under normal backup names."""
+    for stack, script in SCRIPTS.items():
+        text = script.read_text()
+        assert 'stage_file="$BACKUP_DIR/.' in text, f"{stack}: dump not staged in a temp file"
+        assert ".part" in text, f"{stack}: staging file not marked as partial"
+        assert 'mv -f "$stage_file" "$backup_file"' in text, f"{stack}: no atomic publish"
+        assert 'rm -f "$stage_file"' in text, f"{stack}: staging file not cleaned up"
+        # the end marker must be checked as the LAST line of the dump
+        assert 'tail -n 1 "$stage_file" | grep -q "^-- Dump completed on"' in text
+
+
+def test_scripts_discard_incomplete_dumps_and_clean_up_credentials():
+    for stack, script in SCRIPTS.items():
+        text = script.read_text()
+        assert "Dump completed on" in text, f"{stack}: dump not validated"
+        assert "trap cleanup EXIT" in text, f"{stack}: credentials not cleaned up on exit"
+        assert "trap 'exit 130' INT" in text, f"{stack}: SIGINT not routed through cleanup"
+        assert "trap 'exit 143' TERM" in text, f"{stack}: SIGTERM not routed through cleanup"
+        assert 'rm -f "$CRED_FILE"' in text, f"{stack}: credentials file not removed"
+        # only remove the credentials file if this run actually created it
+        assert 'if [ "$cred_prepared" = 1 ]' in text, f"{stack}: missing cred_prepared guard"
+        # unique credentials file per run so parallel runs cannot clobber each other
+        assert 'CRED_FILE="/var/tmp/mariadb-backup.$$.cnf"' in text
+
+
+def test_nextcloud_backup_guarantees_maintenance_mode_is_restored():
+    text = SCRIPTS["nextcloud"].read_text()
+    assert "occ maintenance:mode --on" in text
+    assert "occ maintenance:mode --off" in text
+    # The --off call must live in the EXIT trap so failed/interrupted backups
+    # cannot leave Nextcloud in maintenance mode.
+    cleanup_body = text.split("cleanup() {", 1)[1].split("\n}", 1)[0]
+    assert "maintenance:mode --off" in cleanup_body
+    # Ownership must be recorded BEFORE the mode is switched on, so an
+    # interruption during the switch-on is still cleaned up.
+    assert text.index("we_enabled_maintenance=1") < text.index("occ maintenance:mode --on >/dev/null")
+    # A failing --off must be surfaced, not swallowed.
+    assert "could not disable Nextcloud maintenance mode" in cleanup_body
+
+
+def compose_files() -> list:
+    files = []
+    for pattern in ("*/docker-compose*.yml", "*/docker-compose*.yaml", "*/compose.yml", "*/compose.yaml"):
+        files.extend(REPO_ROOT.glob(pattern))
+    return [f for f in sorted(set(files)) if not f.name.endswith((".local.yml", ".local.yaml"))]
+
+
+def test_readme_uses_verified_dump_commands_and_no_password_arguments():
+    text = README.read_text()
+    assert not password_arg_lines(text), "README passes a password as CLI argument"
+    assert "mariadb -u root" not in text, "README still uses the interactive client as dump tool"
+    for stack in SCRIPTS:
+        section = readme_section(stack)
+        assert "./backup_db.sh" in section, f"{stack}: backup script not documented"
+        assert "mariadb-dump" in section, f"{stack}: dump command not documented"
+        assert "Dump completed on" in section, f"{stack}: dump validation not documented"
+        assert "--defaults-extra-file=" in section, f"{stack}: restore not documented"
+        assert f"{stack}_db_backup_" in section, f"{stack}: restore input not documented"
+    nextcloud = readme_section("nextcloud")
+    assert "maintenance:mode --on" in nextcloud
+    assert "maintenance:mode --off" in nextcloud
+
+
+def test_no_compose_command_passes_a_password_argument():
+    """Container healthchecks run as root every few seconds and their command
+    line is visible in the process list (`docker top`, /proc) - same exposure
+    class the issue bans for the backup commands (also tracked in issue #47)."""
+    problems = []
+    for compose_file in compose_files():
+        for line in password_arg_lines(compose_file.read_text()):
+            problems.append(f"{compose_file}: password in a command-line argument: {line.strip()!r}")
+    assert not problems, "\n".join(problems)

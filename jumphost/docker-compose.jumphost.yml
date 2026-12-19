@@ -12,8 +12,15 @@ services:
       - USER_NAME=${JUMPHOST_USER:-jumphost}
     restart: ${RESTART_POLICY:-unless-stopped}
     ports:
-      - "${SSH_PORT:-1234}:${SSH_PORT:-1234}"
-      - "${JUMP_PORT:-5678}:${JUMP_PORT:-5678}"
+      - "${SSH_PORT:-2222}:${SSH_PORT:-2222}"
+      # JUMP_PORT is the remote-forward listener that the home backup
+      # server (behind an ISP NAT, no inbound forwarding possible) binds
+      # on this container via `ssh -R` after dialing out to the jumphost.
+      # The publication must stay 1:1 (host == container port): the -R
+      # bind port is chosen by the tunnel client, and connections to the
+      # published port are forwarded through the tunnel to the backup
+      # server's sshd (see README "Reverse Tunnel" and docs/port-matrix.yml).
+      - "${JUMP_PORT:-2223}:${JUMP_PORT:-2223}"
     volumes:
       - ${CONFIG_DIR}:/config
     deploy:
@@ -22,7 +29,7 @@ services:
           memory: ${JUMPHOST_MEM_LIM:-512M}
           cpus: ${JUMPHOST_CPU_LIM:-0.5}
     healthcheck:
-      test: ["CMD", "nc", "-z", "localhost", "${SSH_PORT:-1234}"]
+      test: ["CMD", "nc", "-z", "localhost", "${SSH_PORT:-2222}"]
       interval: 30s
       timeout: 10s
       retries: 3
