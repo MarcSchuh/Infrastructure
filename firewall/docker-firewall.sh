@@ -7,7 +7,7 @@
 # Rules are scoped to -i $WAN_INTERFACE so inter-container bridge traffic
 # (br-*/docker0, e.g. nginx -> nextcloud/jitsi) is untouched, and match the
 # ORIGINAL destination port (--ctorigdstport = external host port before DNAT,
-# correct even for non-1:1 publications like a planned 2222:22). IPv6 note:
+# correct even for non-1:1 publications like a planned 2200:22). IPv6 note:
 # with userland-proxy=true on IPv4-only bridges IPv6 published traffic goes
 # through host docker-proxy -> INPUT (UFW); the ip6tables rules take over once
 # the networks are IPv6-enabled (docs/port-matrix.yml, IPv6 decision).
@@ -22,7 +22,7 @@
 # flush and policy shrinks to a single iptables call.
 set -eu
 
-ALLOWED_TCP_PORTS="80 443 1234 5678"
+ALLOWED_TCP_PORTS="80 443 2222 2223"
 ALLOWED_UDP_PORTS="10000"
 
 WAN_INTERFACE="${WAN_INTERFACE:-}"

@@ -46,30 +46,30 @@ ports:
     container_port: 10000
     status: approved
 
-  - port: 1234
+  - port: 2222
     protocol: tcp
     bind: ["0.0.0.0", "::"]
     purpose: "Jumphost SSH server endpoint (SSH_PORT)"
     owner: "jumphost"
     enforcement: docker-user
     stack: jumphost
-    container_port: 1234
+    container_port: 2222
     status: approved
 
-  - port: 5678
+  - port: 2223
     protocol: tcp
     bind: ["0.0.0.0", "::"]
     purpose: "Jumphost reverse tunnel endpoint (JUMP_PORT, SSH -R)"
     owner: "jumphost"
     enforcement: docker-user
     stack: jumphost
-    container_port: 5678
+    container_port: 2223
     status: approved
 
   # Planned: not published by any compose file yet, not in the firewall
   # allowlist. Add it to the compose stack and the firewall allowlist in the
   # same change when Forgejo is introduced.
-  - port: 2222
+  - port: 2200
     protocol: tcp
     bind: ["0.0.0.0", "::"]
     purpose: "Forgejo git SSH (planned; must never use port 22)"
@@ -116,9 +116,10 @@ host_networked:
 decisions:
   - service: Forgejo
     decision: >-
-      Forgejo SSH will use dedicated external port 2222/tcp (already listed as
-      planned); HTTP(S) is served through the existing nginx reverse proxy on
-      443/tcp with its own hostname. Port 22 stays reserved for host sshd.
+      Forgejo SSH will use dedicated external port 2200/tcp (already listed as
+      planned; 2222/2223 are the live-established jumphost endpoints and stay
+      reserved for it); HTTP(S) is served through the existing nginx reverse
+      proxy on 443/tcp with its own hostname. Port 22 stays reserved for host sshd.
   - service: Hermes UI
     decision: >-
       Hermes UI is exposed only through the existing nginx reverse proxy on

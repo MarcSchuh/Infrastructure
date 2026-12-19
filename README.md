@@ -98,8 +98,8 @@ sudo ufw allow 22/tcp      # host SSH
 sudo ufw allow 80/tcp      # proxy/nginx (HTTP)
 sudo ufw allow 443/tcp     # proxy/nginx (HTTPS)
 sudo ufw allow 10000/udp   # jitsi/jvb media
-sudo ufw allow 1234/tcp    # jumphost SSH endpoint
-sudo ufw allow 5678/tcp    # jumphost reverse tunnel endpoint
+sudo ufw allow 2222/tcp    # jumphost SSH endpoint
+sudo ufw allow 2223/tcp    # jumphost reverse tunnel endpoint
 sudo ufw enable
 ```
 

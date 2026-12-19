@@ -12,8 +12,8 @@ services:
       - USER_NAME=${JUMPHOST_USER:-jumphost}
     restart: ${RESTART_POLICY:-unless-stopped}
     ports:
-      - "${SSH_PORT:-1234}:${SSH_PORT:-1234}"
-      - "${JUMP_PORT:-5678}:${JUMP_PORT:-5678}"
+      - "${SSH_PORT:-2222}:${SSH_PORT:-2222}"
+      - "${JUMP_PORT:-2223}:${JUMP_PORT:-2223}"
     volumes:
       - ${CONFIG_DIR}:/config
     deploy:
@@ -22,7 +22,7 @@ services:
           memory: ${JUMPHOST_MEM_LIM:-512M}
           cpus: ${JUMPHOST_CPU_LIM:-0.5}
     healthcheck:
-      test: ["CMD", "nc", "-z", "localhost", "${SSH_PORT:-1234}"]
+      test: ["CMD", "nc", "-z", "localhost", "${SSH_PORT:-2222}"]
       interval: 30s
       timeout: 10s
       retries: 3
