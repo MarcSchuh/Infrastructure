@@ -469,10 +469,36 @@ cp iptables-multiport-docker.conf ${LOCAL_NEXTCLOUD_DATA_DIR}/fail2ban/action.d/
 ```bash
 docker compose -f docker-compose.nextcloud.yml up -d
 ```
+If a local overlay exists (see *Local compose overlays* below), include it in **every** invocation:
+```bash
+docker compose -f docker-compose.nextcloud.yml -f docker-compose.nextcloud.local.yml up -d
+```
 
 2. Verify the deployment:
 ```bash
 docker compose -f docker-compose.nextcloud.yml ps
+```
+
+### Local compose overlays (`*.local.yml`)
+
+Machine-specific compose fragments live in a `*.local.yml` file next to the stack compose file (e.g. `nextcloud/docker-compose.nextcloud.local.yml`). By design:
+
+- They are **gitignored** (`.gitignore`) and **skipped by the test suite** (`tests/conftest.py`): like the `.env` files they are host-local state that exists only on the machine that needs them.
+- Docker Compose **never auto-loads** a custom-named file — an overlay only takes effect when passed explicitly as an additional `-f`. This applies to every subcommand (`up`, `config`, `pull`, …), so always use the same file set.
+- Running `up -d` without the overlay file recreates the stack **without** the overlay's volumes and overrides, silently. If an overlay exists, include it in validation too:
+```bash
+docker compose -f docker-compose.nextcloud.yml -f docker-compose.nextcloud.local.yml config --quiet
+```
+
+Production example — the reference deployment mounts a Hetzner Storage Box (read-write, used as Nextcloud external storage) into the app and cron containers via `nextcloud/docker-compose.nextcloud.local.yml`:
+```yaml
+services:
+  nextcloud_app:
+    volumes:
+      - /mnt/<host-storage-mount>:/data/storage-box
+  nextcloud_cron:
+    volumes:
+      - /mnt/<host-storage-mount>:/data/storage-box
 ```
 
 ## SSL Configuration
