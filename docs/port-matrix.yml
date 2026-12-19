@@ -129,8 +129,9 @@ decisions:
   - service: Backup reverse tunnel
     decision: >-
       The backup server at home sits behind the ISP's firewall (no inbound
-      port forwarding possible), so it dials out to the jumphost (login on
-      SSH_PORT) and binds a remote forward there: `ssh -R <JUMP_PORT>:localhost:22`.
+      port forwarding possible), so it dials out to the jumphost (logging
+      in as the standard `jumphost` account via SSH_PORT) and binds a
+      remote forward there: `ssh -R <JUMP_PORT>:localhost:22`.
       External `ssh -p <JUMP_PORT> ssh-hook@...` is forwarded through the
       tunnel to the backup server's own sshd - the `ssh-hook` account lives
       on the backup server, not on the jumphost. The JUMP_PORT publication

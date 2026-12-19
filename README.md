@@ -151,9 +151,9 @@ remote forward there; external clients reach the backup server through it:
 
 ```text
 backup server (home, behind ISP NAT)
-   -- ssh -R <JUMP_PORT>:localhost:22 <login>@ssh.marcschuh.de -p <SSH_PORT> -->
+   -- ssh -R 2223:localhost:22 jumphost@<ssh.example.com> -p 2222 -->
 jumphost container   (sshd listener on container port JUMP_PORT, published 1:1)
-   <-- ssh -p 2223 ssh-hook@ssh.marcschuh.de   (from anywhere)
+   <-- ssh -p 2223 ssh-hook@<ssh.example.com>   (from anywhere)
 backup server sshd   (the `ssh-hook` account lives THERE, not on the jumphost)
 ```
 
