@@ -56,16 +56,20 @@ ports:
     container_port: 2222
     status: approved
 
-  # Non-1:1 publication: host JUMP_PORT -> container SSH_PORT (single sshd
-  # instance inside the jumphost container).
+  # Remote-forward listener (see decisions, "Backup reverse tunnel"):
+  # bound on this container port by the home backup server's SSH -R
+  # tunnel. 1:1 publication is required; nothing listens here while the
+  # tunnel is disconnected ("Connection refused" is a runtime condition,
+  # not a mapping bug), and the host key presented is the backup
+  # server's, not the jumphost's.
   - port: 2223
     protocol: tcp
     bind: ["0.0.0.0", "::"]
-    purpose: "Jumphost reverse tunnel endpoint (JUMP_PORT, SSH -R)"
+    purpose: "Reverse-tunnel listener (JUMP_PORT): bound via SSH -R by the home backup server; forwards to the backup server's sshd (account ssh-hook lives there, NOT on the jumphost)"
     owner: "jumphost"
     enforcement: docker-user
     stack: jumphost
-    container_port: 2222
+    container_port: 2223
     status: approved
 
   # Planned: not published by any compose file yet, not in the firewall
@@ -122,6 +126,17 @@ decisions:
       planned; 2222/2223 are the live-established jumphost endpoints and stay
       reserved for it); HTTP(S) is served through the existing nginx reverse
       proxy on 443/tcp with its own hostname. Port 22 stays reserved for host sshd.
+  - service: Backup reverse tunnel
+    decision: >-
+      The backup server at home sits behind the ISP's firewall (no inbound
+      port forwarding possible), so it dials out to the jumphost (login on
+      SSH_PORT) and binds a remote forward there: `ssh -R <JUMP_PORT>:localhost:22`.
+      External `ssh -p <JUMP_PORT> ssh-hook@...` is forwarded through the
+      tunnel to the backup server's own sshd - the `ssh-hook` account lives
+      on the backup server, not on the jumphost. The JUMP_PORT publication
+      must therefore stay 1:1 (host == container port, the -R bind port is
+      chosen by the tunnel client), and the port answers only while the
+      tunnel is connected.
   - service: Hermes UI
     decision: >-
       Hermes UI is exposed only through the existing nginx reverse proxy on

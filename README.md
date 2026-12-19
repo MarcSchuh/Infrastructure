@@ -143,6 +143,31 @@ Internal-only ports (Jitsi Prosody 5222/5347/5280, Jitsi web 8000/8443,
 databases, ...) are not published at all; they communicate over the Docker
 networks.
 
+### Reverse Tunnel (Backup Server Access)
+
+The backup server at home sits behind the ISP's firewall (no inbound port
+forwarding possible). It therefore dials **out** to the jumphost and binds a
+remote forward there; external clients reach the backup server through it:
+
+```text
+backup server (home, behind ISP NAT)
+   -- ssh -R <JUMP_PORT>:localhost:22 <login>@ssh.marcschuh.de -p <SSH_PORT> -->
+jumphost container   (sshd listener on container port JUMP_PORT, published 1:1)
+   <-- ssh -p 2223 ssh-hook@ssh.marcschuh.de   (from anywhere)
+backup server sshd   (the `ssh-hook` account lives THERE, not on the jumphost)
+```
+
+Consequences to remember:
+
+- `JUMP_PORT` must stay **1:1** (host == container port): the `-R` bind
+  port is chosen by the tunnel client against the jumphost's *container*
+  port, and the publication forwards to exactly that listener.
+- Nothing listens on `JUMP_PORT` while the tunnel is disconnected —
+  `Connection refused` on that port is a **runtime** condition, not a
+  mapping bug.
+- The host key presented on `JUMP_PORT` is the **backup server's**, not
+  the jumphost's.
+
 ### Fail2ban Setup (Recommended)
 1. Install fail2ban:
 ```bash
