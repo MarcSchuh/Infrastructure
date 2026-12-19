@@ -13,11 +13,14 @@ services:
     restart: ${RESTART_POLICY:-unless-stopped}
     ports:
       - "${SSH_PORT:-2222}:${SSH_PORT:-2222}"
-      # Reverse-tunnel endpoint lands on the same sshd instance inside the
-      # container (linuxserver/openssh-server listens on SSH_PORT, not on
-      # JUMP_PORT). Non-1:1 mapping is intentional; the DOCKER-USER rules
-      # match --ctorigdstport (host port), so the firewall side is unaffected.
-      - "${JUMP_PORT:-2223}:${SSH_PORT:-2222}"
+      # JUMP_PORT is the remote-forward listener that the home backup
+      # server (behind an ISP NAT, no inbound forwarding possible) binds
+      # on this container via `ssh -R` after dialing out to the jumphost.
+      # The publication must stay 1:1 (host == container port): the -R
+      # bind port is chosen by the tunnel client, and connections to the
+      # published port are forwarded through the tunnel to the backup
+      # server's sshd (see README "Reverse Tunnel" and docs/port-matrix.yml).
+      - "${JUMP_PORT:-2223}:${JUMP_PORT:-2223}"
     volumes:
       - ${CONFIG_DIR}:/config
     deploy:
