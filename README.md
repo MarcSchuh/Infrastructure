@@ -658,7 +658,7 @@ Watchtower automatically updates your Docker containers when new versions are av
    - Configure the following values by changing them in the `.env`:
      - `WATCHTOWER_VERSION`: Watchtower version (default: latest)
      - `RESTART_POLICY`: Container restart policy (default: unless-stopped)
-     - `SCHEDULE`: Cron expression for update checks (default: 0 0 5 * * *)
+     - `SCHEDULE`: Six-field cron expression for update checks, seconds first (default: 10 13 * * * * — hourly at HH:13:10, so image security fixes are applied quickly)
      - (`TIMEZONE`: Your timezone (default: Europe/Berlin))
      - (`WATCHTOWER_CLEANUP`: Remove old images (default: true))
      - (`WATCHTOWER_ROLLING_RESTART`: Enable rolling restarts (default: true))
