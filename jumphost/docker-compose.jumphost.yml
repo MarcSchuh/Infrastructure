@@ -20,6 +20,11 @@ services:
       - "${JUMP_PORT:-2223}:${SSH_PORT:-2222}"
     volumes:
       - ${CONFIG_DIR}:/config
+      # linuxserver custom-cont-init.d hook: provisioning scripts run at
+      # every container start, so the opt-in ssh-hook tunnel account
+      # survives recreates (watchtower image updates). See
+      # jumphost/custom-cont-init.d/10-provision-ssh-hook.sh.
+      - ${JUMPHOST_INIT_DIR:-./custom-cont-init.d}:/custom-cont-init.d:ro
     deploy:
       resources:
         limits:
