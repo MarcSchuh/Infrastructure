@@ -13,7 +13,11 @@ services:
     restart: ${RESTART_POLICY:-unless-stopped}
     ports:
       - "${SSH_PORT:-2222}:${SSH_PORT:-2222}"
-      - "${JUMP_PORT:-2223}:${JUMP_PORT:-2223}"
+      # Reverse-tunnel endpoint lands on the same sshd instance inside the
+      # container (linuxserver/openssh-server listens on SSH_PORT, not on
+      # JUMP_PORT). Non-1:1 mapping is intentional; the DOCKER-USER rules
+      # match --ctorigdstport (host port), so the firewall side is unaffected.
+      - "${JUMP_PORT:-2223}:${SSH_PORT:-2222}"
     volumes:
       - ${CONFIG_DIR}:/config
     deploy:

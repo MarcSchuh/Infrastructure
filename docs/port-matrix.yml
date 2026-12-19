@@ -56,6 +56,8 @@ ports:
     container_port: 2222
     status: approved
 
+  # Non-1:1 publication: host JUMP_PORT -> container SSH_PORT (single sshd
+  # instance inside the jumphost container).
   - port: 2223
     protocol: tcp
     bind: ["0.0.0.0", "::"]
@@ -63,7 +65,7 @@ ports:
     owner: "jumphost"
     enforcement: docker-user
     stack: jumphost
-    container_port: 2223
+    container_port: 2222
     status: approved
 
   # Planned: not published by any compose file yet, not in the firewall
