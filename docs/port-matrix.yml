@@ -1,0 +1,141 @@
+# Authoritative external port matrix (issue #26). Every port reachable from
+# outside the host is listed with protocol, bind addresses, purpose, owner and
+# enforcing layer: enforcement: ufw (host-local service, INPUT) or
+# enforcement: docker-user (Docker-published port, DOCKER-USER policy in
+# firewall/docker-firewall.sh, IPv4+IPv6). tests/test_port_policy.py keeps
+# this file, the compose ports, the firewall allowlist and the README UFW
+# section in sync. Internal-only services are never published (internal_only).
+version: 1
+
+ports:
+  - port: 22
+    protocol: tcp
+    bind: ["0.0.0.0", "::"]
+    purpose: "Host SSH administration"
+    owner: "host/sshd"
+    enforcement: ufw
+    status: approved
+
+  - port: 80
+    protocol: tcp
+    bind: ["0.0.0.0", "::"]
+    purpose: "HTTP: ACME http-01 challenges and redirect to HTTPS"
+    owner: "proxy/nginx"
+    enforcement: docker-user
+    stack: proxy
+    container_port: 80
+    status: approved
+
+  - port: 443
+    protocol: tcp
+    bind: ["0.0.0.0", "::"]
+    purpose: "HTTPS: reverse proxy (Jitsi, Nextcloud, WordPress, monitoring, planned Hermes UI)"
+    owner: "proxy/nginx"
+    enforcement: docker-user
+    stack: proxy
+    container_port: 443
+    status: approved
+
+  - port: 10000
+    protocol: udp
+    bind: ["0.0.0.0", "::"]
+    purpose: "Jitsi Videobridge (JVB) media (RTP/RTCP)"
+    owner: "jitsi/jvb"
+    enforcement: docker-user
+    stack: jitsi
+    container_port: 10000
+    status: approved
+
+  - port: 1234
+    protocol: tcp
+    bind: ["0.0.0.0", "::"]
+    purpose: "Jumphost SSH server endpoint (SSH_PORT)"
+    owner: "jumphost"
+    enforcement: docker-user
+    stack: jumphost
+    container_port: 1234
+    status: approved
+
+  - port: 5678
+    protocol: tcp
+    bind: ["0.0.0.0", "::"]
+    purpose: "Jumphost reverse tunnel endpoint (JUMP_PORT, SSH -R)"
+    owner: "jumphost"
+    enforcement: docker-user
+    stack: jumphost
+    container_port: 5678
+    status: approved
+
+  # Planned: not published by any compose file yet, not in the firewall
+  # allowlist. Add it to the compose stack and the firewall allowlist in the
+  # same change when Forgejo is introduced.
+  - port: 2222
+    protocol: tcp
+    bind: ["0.0.0.0", "::"]
+    purpose: "Forgejo git SSH (planned; must never use port 22)"
+    owner: "forgejo (future)"
+    enforcement: docker-user
+    status: planned
+
+# Ports that stay internal to Docker networks and must never be published.
+internal_only:
+  - service: jitsi/prosody
+    ports: ["5222/tcp", "5347/tcp", "5280/tcp"]
+    note: "Client XMPP via BOSH/WebSocket proxied by nginx; Jicofo component on jitsi_network"
+  - service: jitsi/jicofo
+    ports: ["5347/tcp"]
+    note: "Focus component connection to Prosody on jitsi_network"
+  - service: jitsi/web
+    ports: ["80/tcp", "443/tcp", "8000/tcp", "8443/tcp"]
+    note: "nginx proxies all HTTP(S)/WebSocket traffic to http://web:80 over jitsi_network"
+  - service: nextcloud/*
+    ports: ["80/tcp", "3306/tcp", "6379/tcp"]
+    note: "Reached through the nginx reverse proxy over nextcloud_network"
+  - service: monitoring/*
+    ports: ["9090/tcp", "3000/tcp", "3100/tcp", "9100/tcp", "8080/tcp"]
+    note: "Grafana/Prometheus/Loki on monitoring_network (not published)"
+  - service: wordpress/*
+    ports: ["80/tcp", "3306/tcp"]
+    note: "Reached through the nginx reverse proxy over proxy_network"
+
+# Services using network_mode: "host" bypass Docker's port publishing (and
+# therefore the DOCKER-USER policy) entirely: they listen directly on host
+# ports and are only filtered by UFW INPUT. Every such service must be
+# declared here; tests/test_port_policy.py keeps this list in sync with the
+# compose files.
+host_networked:
+  - service: monitoring/fail2ban
+    ports: []
+    note: "netfilter/iptables manipulation via NET_ADMIN; fail2ban-client is local-only"
+  - service: nextcloud/nextcloud_fail2ban
+    ports: []
+    note: "netfilter/iptables manipulation via NET_ADMIN; fail2ban-client is local-only"
+
+# Decisions for planned services (no dedicated external port without a new
+# approved matrix entry).
+decisions:
+  - service: Forgejo
+    decision: >-
+      Forgejo SSH will use dedicated external port 2222/tcp (already listed as
+      planned); HTTP(S) is served through the existing nginx reverse proxy on
+      443/tcp with its own hostname. Port 22 stays reserved for host sshd.
+  - service: Hermes UI
+    decision: >-
+      Hermes UI is exposed only through the existing nginx reverse proxy on
+      443/tcp (own hostname); no dedicated external port and no direct
+      container publication.
+  - service: Watchtower stack (docker-socket-proxy)
+    decision: >-
+      Watchtower and its docker-socket-proxy publish no host ports at all:
+      the proxy listens on 2375/tcp only inside the dedicated watchtower
+      network (no port publishing), and no other stack joins that network.
+  - service: IPv6 exposure
+    decision: >-
+      With Docker's default userland-proxy=true and IPv4-only bridge networks,
+      IPv6 connections to published ports are terminated by the host
+      docker-proxy and pass through INPUT, where UFW enforces the same
+      approved port list (UFW manages IPv6 by default). The ip6tables
+      DOCKER-USER rules in firewall/docker-firewall.sh already implement the
+      identical policy and become the IPv6 enforcement point as soon as the
+      Docker bridge networks are IPv6-enabled (docker network create --ipv6);
+      until then they are a no-op for published traffic, not a gap.
