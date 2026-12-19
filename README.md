@@ -182,7 +182,7 @@ chmod -R 755 ${NGINX_DATA_DIR}
    renewal):
 ```bash
 sudo chmod -R go-rwx ${NGINX_DATA_DIR}/certbot-etc
-````
+```
 
 4. The proxy, Jitsi and Nextcloud require an external network:
 ```bash
@@ -276,6 +276,14 @@ systemctl list-timers certbot-renew.timer
 sudo systemctl start certbot-renew.service   # manual run, e.g. right after setup
 systemctl status certbot-renew.service
 ```
+
+**Migration from the old sidecar:** deploying the new proxy compose file does
+not automatically remove the previous `certbot-renew` sidecar -
+`docker compose up -d` only warns about orphans. Remove it explicitly,
+otherwise the container keeps running with its Docker socket mount:
+`docker rm -f certbot_renew` (name from
+`${CERTBOT_RENEW_CONTAINER_NAME:-certbot_renew}`), or run
+`docker compose up -d --remove-orphans`.
 
 If Docker was deliberately stopped (maintenance, post-incident), the
 scheduled renewal **fails loudly** (`Requisite=docker.service`: the unit
