@@ -64,7 +64,11 @@ services:
     networks:
       - monitoring_network
     healthcheck:
-      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:9100/metrics"]
+      # Full body read to /dev/null: --spider would discard the body
+      # mid-write, and every remaining metric-family write then fails
+      # with "connection reset by peer" - one error line per family,
+      # ~294 per probe at 30s cadence (live incident 2026-12-20).
+      test: ["CMD", "wget", "-q", "--tries=1", "-O", "/dev/null", "http://localhost:9100/metrics"]
       interval: 30s
       timeout: 10s
       retries: 3
