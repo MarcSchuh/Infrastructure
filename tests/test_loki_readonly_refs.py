@@ -138,6 +138,45 @@ def test_read_locations_strip_authorization_header() -> None:
     )
 
 
+def test_set_directive_precedes_break_rewrite() -> None:
+    """``set $upstream_loki`` must run before the ``rewrite … break``.
+
+    ``break`` (flag or directive) stops processing of ALL
+    ngx_http_rewrite_module directives — ``set`` is one of them. A
+    ``set`` placed after ``rewrite … break;`` never executes, the
+    upstream variable stays empty and ``proxy_pass http://$upstream…``
+    fails at request time with 500 ``no host in upstream ":3100"``
+    while ``nginx -t`` keeps passing. Live incident 2026-12-20: all
+    three authenticated proxy checks returned 500, the unauthenticated
+    401 challenge and the catch-all 403 kept passing.
+    """
+    text = TEMPLATE.read_text(encoding="utf-8")
+    blocks = re.findall(
+        r"location ~ \^/loki-readonly/api/v1/[^{]+\{(?P<body>.*?)\}",
+        text,
+        re.S,
+    )
+    assert blocks, (
+        "proxy/grafana.conf: no loki-readonly locations found (see "
+        "previous tests)"
+    )
+    for body in blocks:
+        set_match = re.search(r"set\s+\$upstream_loki\s+loki;", body)
+        rewrite_match = re.search(r"rewrite\s+[^;]+break;", body)
+        assert set_match and rewrite_match, (
+            "proxy/grafana.conf: every loki-readonly location needs both "
+            "the upstream variable ('set $upstream_loki loki;') and the "
+            "prefix-stripping 'rewrite … break;'"
+        )
+        assert set_match.start() < rewrite_match.start(), (
+            "proxy/grafana.conf: 'set $upstream_loki loki;' must come "
+            "BEFORE 'rewrite … break;' — break stops all rewrite-module "
+            "directives, so a set placed after it never executes and the "
+            "upstream host stays empty (500 'no host in upstream', live "
+            "incident 2026-12-20)"
+        )
+
+
 def test_readme_htpasswd_setup_is_valid_shell_and_documents_ownership() -> None:
     """The README setup block must be copy-pasteable and complete.
 
