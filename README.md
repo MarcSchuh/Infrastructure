@@ -1294,7 +1294,9 @@ cp loki-config.yml ${MONITORING_DATA_DIR}/loki/config/
 cp promtail-config.yml ${MONITORING_DATA_DIR}/promtail/config/
 cp -r grafana/provisioning/* ${MONITORING_DATA_DIR}/grafana/provisioning/
 cp grafana-jail.conf ${MONITORING_DATA_DIR}/fail2ban/jail.d/
-cp grafana-filter.conf ${MONITORING_DATA_DIR}/fail2ban/filter.d/
+# fail2ban resolves filters by file name: the jail references `filter = grafana`,
+# so the copy MUST end up as filter.d/grafana.conf (rename on copy).
+cp grafana-filter.conf ${MONITORING_DATA_DIR}/fail2ban/filter.d/grafana.conf
 cp iptables-multiport-docker.conf ${MONITORING_DATA_DIR}/fail2ban/action.d/
 ```
 
