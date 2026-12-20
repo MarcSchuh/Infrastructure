@@ -142,8 +142,10 @@ Provisioned alerts (Grafana unified alerting -> e-mail contact point
   Loki (`service=~"monitoring|nextcloud"`).
 - **Container restart or disappearance outside the Watchtower window**:
   cAdvisor `container_start_time_seconds` / `container_last_seen` in
-  Prometheus; the HH:13:10 Watchtower window is excluded (time-of-day guard
-  assumes Europe/Berlin winter time UTC+1 - adjust for DST).
+  Prometheus; the HH:13:10 Watchtower window is excluded by a
+  minute-of-hour guard (minutes :13-:18 suppressed, covering the 300s
+  post-recreate window). It is timezone- and DST-independent; widen the
+  upper bound if Watchtower sessions drift later than :18.
 
 Verify delivery with a Grafana contact-point test notification and a safe
 trigger (restart a non-critical container outside the window / test fail2ban

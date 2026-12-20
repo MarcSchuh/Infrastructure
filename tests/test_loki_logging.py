@@ -188,6 +188,12 @@ def test_grafana_provisioning_files_and_alert_rules():
     restart_expr = str(restart_data["model"]["expr"])
     assert "container_last_seen" in restart_expr
     assert "container_start_time_seconds" in restart_expr
+    assert "minute(" in restart_expr, (
+        "Watchtower window guard must be minute-of-hour based (hourly HH:13:10 runs)"
+    )
+    assert "hour(" not in restart_expr, (
+        "an hour()-based guard covers only one of the 24 hourly Watchtower windows"
+    )
     assert "13" in restart_expr, "expected Watchtower window (HH:13) exclusion"
 
     contacts = yaml.safe_load(
