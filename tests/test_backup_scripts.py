@@ -233,3 +233,8 @@ def test_nextcloud_redis_password_is_not_in_argv():
     assert "umask 077" in text
     assert "redis-server /tmp/redis.conf" in text
     assert "gosu redis" in text
+    assert "chown redis:redis /data" in text, (
+        "the bootstrap must chown /data: the image entrypoint only chowns it"
+        " when redis-server is argv[0], so a fresh (root-owned) bind mount"
+        " would let redis fail writing its RDB"
+    )

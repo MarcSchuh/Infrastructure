@@ -166,6 +166,10 @@ services:
         umask 077
         printf 'requirepass %s\n' "$$REDIS_PASSWORD" > /tmp/redis.conf
         chown redis:redis /tmp/redis.conf
+        # The image entrypoint only chowns /data when redis-server is argv[0];
+        # this bootstrap bypasses that, so fix a fresh root-owned bind mount
+        # here. Idempotent no-op on the already redis-owned live volume.
+        chown redis:redis /data 2>/dev/null || true
         exec gosu redis redis-server /tmp/redis.conf
     volumes:
       - ${LOCAL_NEXTCLOUD_DATA_DIR}/redis:/data
