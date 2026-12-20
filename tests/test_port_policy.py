@@ -79,8 +79,10 @@ def split_port_fields(text: str) -> list[str]:
     return parts
 
 
-def parse_port_entry(entry, env: dict[str, str], context: str) -> tuple[int, str, int]:
-    """Return (host_port, protocol, container_port) for a compose ports entry."""
+def parse_port_entry(entry, env: dict[str, str], context: str) -> tuple[int, str, int, str]:
+    """Return (host_port, protocol, container_port, host_bind) for a compose
+    ports entry. host_bind is the explicit bind address or 0.0.0.0 when the
+    publication omits one (Docker's all-interfaces default)."""
     if isinstance(entry, dict):
         host = entry.get("published")
         target = entry.get("target")
@@ -91,6 +93,7 @@ def parse_port_entry(entry, env: dict[str, str], context: str) -> tuple[int, str
             resolve_port_value(str(host), env, context),
             str(proto),
             resolve_port_value(str(target), env, context),
+            str(entry.get("host_ip") or "0.0.0.0"),
         )
     text = str(entry)
     proto = "tcp"
@@ -101,12 +104,21 @@ def parse_port_entry(entry, env: dict[str, str], context: str) -> tuple[int, str
         raise AssertionError(
             f"{context}: container port published on a random host port: {entry!r}"
         )
+    bind = parts[0] if len(parts) >= 3 else "0.0.0.0"
     host_spec, container_spec = parts[-2], parts[-1]
     return (
         resolve_port_value(host_spec, env, context),
         proto,
         resolve_port_value(container_spec, env, context),
+        bind,
     )
+
+
+LOOPBACK_BINDS = ("127.0.0.1", "::1")
+
+
+def is_loopback_bind(bind: str) -> bool:
+    return bind in LOOPBACK_BINDS
 
 
 def published_ports() -> dict[tuple[int, str], dict]:
@@ -119,7 +131,7 @@ def published_ports() -> dict[tuple[int, str], dict]:
         for service_name, service in (doc.get("services") or {}).items():
             for entry in service.get("ports") or []:
                 context = f"{compose_file.relative_to(REPO_ROOT)}:{service_name}"
-                host, proto, container = parse_port_entry(entry, env, context)
+                host, proto, container, bind = parse_port_entry(entry, env, context)
                 key = (host, proto)
                 assert key not in published, (
                     f"{context}: port {host}/{proto} published twice "
@@ -129,6 +141,7 @@ def published_ports() -> dict[tuple[int, str], dict]:
                     "stack": stack_dir.name,
                     "service": service_name,
                     "container_port": container,
+                    "bind": bind,
                 }
     return published
 
@@ -153,9 +166,20 @@ def test_matrix_schema_and_planned_decisions():
             assert entry.get(field), f"{context}: missing {field}"
         assert isinstance(entry["port"], int) and 1 <= entry["port"] <= 65535
         assert entry["protocol"] in ("tcp", "udp"), context
-        assert entry["enforcement"] in ("ufw", "docker-user"), context
+        assert entry["enforcement"] in ("ufw", "docker-user", "loopback"), context
         assert entry["status"] in ("approved", "planned"), context
         assert isinstance(entry["bind"], list) and entry["bind"], context
+        if entry["enforcement"] == "loopback":
+            assert set(entry["bind"]) <= {"127.0.0.1", "::1"}, (
+                f"{context}: loopback entries must only bind loopback addresses"
+            )
+            assert entry.get("stack") and entry.get("container_port"), (
+                f"{context}: loopback entries need stack and container_port"
+            )
+        else:
+            assert not any(is_loopback_bind(b) for b in entry["bind"]), (
+                f"{context}: WAN entries must not bind loopback addresses"
+            )
         key = (entry["port"], entry["protocol"])
         assert key not in seen, f"{context}: duplicate entry"
         seen.add(key)
@@ -174,7 +198,12 @@ def test_matrix_schema_and_planned_decisions():
 
 
 def test_published_compose_ports_match_approved_matrix_entries():
-    published = published_ports()
+    all_published = published_ports()
+    published = {
+        key: details
+        for key, details in all_published.items()
+        if not is_loopback_bind(details["bind"])
+    }
     approved = {
         (e["port"], e["protocol"]): e
         for e in matrix_entries(status="approved", enforcement="docker-user")
@@ -194,6 +223,50 @@ def test_published_compose_ports_match_approved_matrix_entries():
         )
 
 
+def test_loopback_publications_match_matrix_and_stay_off_wan():
+    """Loopback-published ports (Loki 3100 for the host-side Docker loki
+    logging driver, #82) are declared explicitly, bound to loopback only and
+    never part of the UFW/DOCKER-USER WAN allowlists."""
+    all_published = published_ports()
+    published_loopback = {
+        key: details
+        for key, details in all_published.items()
+        if is_loopback_bind(details["bind"])
+    }
+    declared_loopback = {
+        (e["port"], e["protocol"]): e
+        for e in matrix_entries(enforcement="loopback")
+    }
+    assert published_loopback, "expected at least Loki's loopback publication"
+    assert set(published_loopback) == set(declared_loopback), (
+        f"loopback publication drift: published={sorted(published_loopback)} "
+        f"declared={sorted(declared_loopback)}"
+    )
+    for key, details in published_loopback.items():
+        entry = declared_loopback[key]
+        assert entry.get("stack") == details["stack"], key
+        assert entry.get("container_port") == details["container_port"], key
+        assert entry["bind"] and all(is_loopback_bind(b) for b in entry["bind"]), key
+
+    script = FIREWALL_SCRIPT.read_text()
+    tcp_match = re.search(r'^ALLOWED_TCP_PORTS="([^"]*)"', script, re.M)
+    udp_match = re.search(r'^ALLOWED_UDP_PORTS="([^"]*)"', script, re.M)
+    assert tcp_match and udp_match
+    allowlisted_tcp = {int(p) for p in tcp_match.group(1).split()}
+    allowlisted_udp = {int(p) for p in udp_match.group(1).split()}
+    readme = README.read_text()
+    ufw_ports = {
+        (int(port), proto)
+        for port, proto in re.findall(r"sudo ufw allow (\d+)/(tcp|udp)", readme)
+    }
+    for port, proto in declared_loopback:
+        if proto == "tcp":
+            assert port not in allowlisted_tcp, f"loopback port {port}/tcp in WAN allowlist"
+        else:
+            assert port not in allowlisted_udp, f"loopback port {port}/udp in WAN allowlist"
+        assert (port, proto) not in ufw_ports, f"loopback port {port}/{proto} in README UFW list"
+
+
 def test_planned_ports_are_not_published():
     published = published_ports()
     for entry in matrix_entries(status="planned"):
@@ -211,10 +284,17 @@ def test_internal_only_ports_are_never_published():
             port, proto = spec.split("/", 1)
             port_key = (int(port), proto)
             owner = published.get(port_key)
-            assert not owner or owner["stack"] != stack, (
-                f"{entry['service']}: internal port {spec} must not be published "
-                f"(found in {owner and owner['service']})"
-            )
+            if owner and owner["stack"] == stack:
+                # Only an explicit loopback publication declared in the
+                # matrix (Loki 3100 for the host-side loki driver) is allowed.
+                loopback_declared = any(
+                    (e["port"], e["protocol"]) == port_key
+                    for e in matrix_entries(enforcement="loopback")
+                )
+                assert is_loopback_bind(owner["bind"]) and loopback_declared, (
+                    f"{entry['service']}: internal port {spec} must not be published "
+                    f"on a WAN address (found in {owner and owner['service']})"
+                )
 
 
 def test_jitsi_web_and_prosody_have_no_published_ports():
@@ -328,7 +408,11 @@ def test_readme_documents_docker_ufw_bypass_and_all_approved_ports():
         (int(port), proto)
         for port, proto in re.findall(r"sudo ufw allow (\d+)/(tcp|udp)", readme)
     }
-    approved = {(e["port"], e["protocol"]) for e in matrix_entries(status="approved")}
+    approved = {
+        (e["port"], e["protocol"])
+        for e in matrix_entries(status="approved")
+        if e["enforcement"] in ("ufw", "docker-user")
+    }
     assert documented == approved, (
         "README UFW allowlist must cover exactly the approved external ports: "
         f"documented={sorted(documented)} approved={sorted(approved)}"

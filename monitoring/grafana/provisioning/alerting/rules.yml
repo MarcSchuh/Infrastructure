@@ -1,0 +1,133 @@
+apiVersion: 1
+
+# First detection rules (issue #82), provisioned into Grafana unified
+# alerting. They only use the datasources that already exist in the
+# monitoring stack: Loki (container logs via the Docker loki logging driver)
+# and Prometheus (cAdvisor).
+#
+# Follow-ups deliberately not implemented here because they need host
+# journald (not available to any monitoring container):
+#   * jumphost/host sshd authentication failures and successes
+#   * systemd units in failed state
+# See README "Monitoring -> Detection and alerting".
+groups:
+  - orgId: 1
+    name: detection
+    folder: Infrastructure
+    interval: 1m
+    rules:
+      - uid: fail2ban-ban-spike
+        title: fail2ban ban spike
+        condition: B
+        noDataState: NoData
+        execErrState: Error
+        for: 0m
+        labels:
+          severity: warning
+          source: loki
+        annotations:
+          summary: More than 5 fail2ban bans in the last hour
+          description: >-
+            fail2ban logged more than 5 "Ban" actions across the monitoring
+            and nextcloud stacks within one hour. Check the fail2ban jails
+            and the source IPs in Loki.
+        data:
+          - refId: A
+            relativeTimeRange:
+              from: 3600
+              to: 0
+            datasourceUid: loki
+            model:
+              datasource:
+                type: loki
+                uid: loki
+              editorMode: code
+              expr: 'sum(count_over_time({service=~"monitoring|nextcloud"} |= " Ban " [1h]))'
+              queryType: instant
+              refId: A
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              conditions:
+                - evaluator:
+                    params:
+                      - 5
+                    type: gt
+                  operator:
+                    type: and
+                  query:
+                    params:
+                      - A
+                  reducer:
+                    type: last
+                    params: []
+                  type: query
+              datasource:
+                type: __expr__
+                uid: __expr__
+              expression: A
+              refId: B
+              type: threshold
+
+      - uid: container-restart-outside-window
+        title: Container restart or disappearance outside the Watchtower window
+        condition: B
+        noDataState: OK
+        execErrState: Error
+        for: 0m
+        labels:
+          severity: warning
+          source: prometheus
+        annotations:
+          summary: Container restarted or stopped outside the Watchtower window
+          description: >-
+            A container started less than 5 minutes ago, or has not been seen
+            for more than 2 minutes, outside the expected Watchtower update
+            window (HH:13:10 local server time). Watchtower recreates
+            containers inside that window; anything else deserves a look.
+            The time-of-day guard assumes Europe/Berlin winter time (UTC+1):
+            hour() of (time() - 3600). Adjust the offset for DST.
+        data:
+          - refId: A
+            relativeTimeRange:
+              from: 600
+              to: 0
+            datasourceUid: prometheus
+            model:
+              datasource:
+                type: prometheus
+                uid: prometheus
+              editorMode: code
+              expr: >-
+                (
+                  time() - container_start_time_seconds{name!="",name!~"certbot.*"} < 300
+                  or
+                  time() - container_last_seen{name!="",name!~"certbot.*"} > 120
+                )
+                and on() (hour(vector(time() - 3600)) != 13)
+              instant: true
+              range: false
+              refId: A
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              conditions:
+                - evaluator:
+                    params:
+                      - 0
+                    type: gt
+                  operator:
+                    type: and
+                  query:
+                    params:
+                      - A
+                  reducer:
+                    type: last
+                    params: []
+                  type: query
+              datasource:
+                type: __expr__
+                uid: __expr__
+              expression: A
+              refId: B
+              type: threshold

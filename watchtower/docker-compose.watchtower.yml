@@ -16,15 +16,15 @@ services:
       - DOCKER_HOST=tcp://socket-proxy:2375
     depends_on:
       - socket-proxy
-    # logging:
-    #   driver: "loki"
-    #   options:
-    #     loki-url: "http://monitoring_loki:3100/loki/api/v1/push"
-    #     loki-retries: "5"
-    #     loki-batch-size: "400"
-    #     loki-external-labels: "container_name={{.Name}},service=watchtower"
-    #     loki-timeout: "10s"
-    #     loki-tenant-id: "watchtower"
+    logging:
+      driver: "loki"
+      options:
+        loki-url: "http://localhost:3100/loki/api/v1/push"
+        loki-retries: "5"
+        loki-batch-size: "400"
+        loki-external-labels: "container_name={{.Name}},service=watchtower"
+        loki-timeout: "10s"
+        loki-tenant-id: "watchtower"
 
   # Whitelisting proxy in front of the Docker socket. It is the only
   # container with socket access; Watchtower talks to it over the
@@ -61,3 +61,12 @@ services:
       - EVENTS=1
       - PING=1
       - VERSION=1
+    logging:
+      driver: "loki"
+      options:
+        loki-url: "http://localhost:3100/loki/api/v1/push"
+        loki-retries: "5"
+        loki-batch-size: "400"
+        loki-external-labels: "container_name={{.Name}},service=watchtower"
+        loki-timeout: "10s"
+        loki-tenant-id: "watchtower"

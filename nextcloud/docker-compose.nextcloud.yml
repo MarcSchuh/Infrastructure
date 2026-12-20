@@ -31,15 +31,15 @@ services:
       timeout: 10s
       retries: 3
       start_period: 60s
-    # logging:
-    #   driver: "loki"
-    #   options:
-    #     loki-url: "http://monitoring_loki:3100/loki/api/v1/push"
-    #     loki-retries: "5"
-    #     loki-batch-size: "400"
-    #     loki-external-labels: "job=nextcloud,container=nextcloud_cron"
-    #     loki-timeout: "10s"
-    #     loki-tenant-id: "nextcloud"
+    logging:
+      driver: "loki"
+      options:
+        loki-url: "http://localhost:3100/loki/api/v1/push"
+        loki-retries: "5"
+        loki-batch-size: "400"
+        loki-external-labels: "container_name={{.Name}},service=nextcloud"
+        loki-timeout: "10s"
+        loki-tenant-id: "nextcloud"
 
   nextcloud_whiteboard:
     image: ghcr.io/nextcloud-releases/whiteboard:release
@@ -55,6 +55,15 @@ services:
       - proxy_network
     expose:
       - "3002"
+    logging:
+      driver: "loki"
+      options:
+        loki-url: "http://localhost:3100/loki/api/v1/push"
+        loki-retries: "5"
+        loki-batch-size: "400"
+        loki-external-labels: "container_name={{.Name}},service=nextcloud"
+        loki-timeout: "10s"
+        loki-tenant-id: "nextcloud"
 
   collabora:
     image: collabora/code:latest
@@ -72,6 +81,15 @@ services:
       - "9980"
     cap_add:
       - MKNOD
+    logging:
+      driver: "loki"
+      options:
+        loki-url: "http://localhost:3100/loki/api/v1/push"
+        loki-retries: "5"
+        loki-batch-size: "400"
+        loki-external-labels: "container_name={{.Name}},service=nextcloud"
+        loki-timeout: "10s"
+        loki-tenant-id: "nextcloud"
 
   nextcloud_db:
     image: mariadb:${MARIADB_VERSION}
@@ -102,15 +120,15 @@ services:
       timeout: 5s
       retries: 5
       start_period: 30s
-    # logging:
-    #   driver: "loki"
-    #   options:
-    #     loki-url: "http://monitoring_loki:3100/loki/api/v1/push"
-    #     loki-retries: "5"
-    #     loki-batch-size: "400"
-    #     loki-external-labels: "job=nextcloud,container=nextcloud_cron"
-    #     loki-timeout: "10s"
-    #     loki-tenant-id: "nextcloud"
+    logging:
+      driver: "loki"
+      options:
+        loki-url: "http://localhost:3100/loki/api/v1/push"
+        loki-retries: "5"
+        loki-batch-size: "400"
+        loki-external-labels: "container_name={{.Name}},service=nextcloud"
+        loki-timeout: "10s"
+        loki-tenant-id: "nextcloud"
 
   nextcloud_cron:
     image: nextcloud:${NEXTCLOUD_VERSION:-latest}
@@ -140,15 +158,15 @@ services:
       timeout: 10s
       retries: 3
       start_period: 10s
-    # logging:
-    #   driver: "loki"
-    #   options:
-    #     loki-url: "http://monitoring_loki:3100/loki/api/v1/push"
-    #     loki-retries: "5"
-    #     loki-batch-size: "400"
-    #     loki-external-labels: "job=nextcloud,container=nextcloud_cron"
-    #     loki-timeout: "10s"
-    #     loki-tenant-id: "nextcloud"
+    logging:
+      driver: "loki"
+      options:
+        loki-url: "http://localhost:3100/loki/api/v1/push"
+        loki-retries: "5"
+        loki-batch-size: "400"
+        loki-external-labels: "container_name={{.Name}},service=nextcloud"
+        loki-timeout: "10s"
+        loki-tenant-id: "nextcloud"
 
 
   nextcloud_redis:
@@ -209,15 +227,15 @@ services:
       interval: 10s
       timeout: 5s
       retries: 5
-    # logging:
-    #   driver: "loki"
-    #   options:
-    #     loki-url: "http://monitoring_loki:3100/loki/api/v1/push"
-    #     loki-retries: "5"
-    #     loki-batch-size: "400"
-    #     loki-external-labels: "job=nextcloud,container=nextcloud_cron"
-    #     loki-timeout: "10s"
-    #     loki-tenant-id: "nextcloud"
+    logging:
+      driver: "loki"
+      options:
+        loki-url: "http://localhost:3100/loki/api/v1/push"
+        loki-retries: "5"
+        loki-batch-size: "400"
+        loki-external-labels: "container_name={{.Name}},service=nextcloud"
+        loki-timeout: "10s"
+        loki-tenant-id: "nextcloud"
 
   nextcloud_fail2ban:
     image: crazymax/fail2ban:${FAIL2BAN_VERSION:-latest}
@@ -238,15 +256,15 @@ services:
       timeout: 5s
       retries: 3
       start_period: 10s
-    # logging:
-    #   driver: "loki"
-    #   options:
-    #     loki-url: "http://monitoring_loki:3100/loki/api/v1/push"
-    #     loki-retries: "5"
-    #     loki-batch-size: "400"
-    #     loki-external-labels: "container_name={{.Name}},service=nextcloud_fail2ban"
-    #     loki-timeout: "10s"
-    #     loki-tenant-id: "nextcloud"
+    logging:
+      driver: "loki"
+      options:
+        loki-url: "http://localhost:3100/loki/api/v1/push"
+        loki-retries: "5"
+        loki-batch-size: "400"
+        loki-external-labels: "container_name={{.Name}},service=nextcloud"
+        loki-timeout: "10s"
+        loki-tenant-id: "nextcloud"
 
 networks:
   nextcloud_network:
