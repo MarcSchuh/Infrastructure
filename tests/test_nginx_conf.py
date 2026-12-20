@@ -48,6 +48,7 @@ SERVICE_CONFS = [
     "jitsi.conf",
     "wordpress.conf",
     "nextcloud.conf",
+    "collabora.conf",
     "grafana.conf",
     "status.conf",
 ]

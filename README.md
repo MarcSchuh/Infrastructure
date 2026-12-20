@@ -888,6 +888,109 @@ For large systems with many files (more than 100k), it can be reasonable to impr
 Place the `nextcloud-tuning.cnf` at `${LOCAL_NEXTCLOUD_DATA_DIR}/db-conf` and the `nextcloud.cfg` at your clients (!) config at `.config/Nextcloud/nextcloud.cfg`.
 
 
+# Collabora (Nextcloud Office) Setup
+
+Collabora Online provides document editing for Nextcloud through the
+`richdocuments` app (WOPI). The `collabora` service is part of the Nextcloud
+stack (`nextcloud/docker-compose.nextcloud.yml`): `collabora/code` listens on
+port `9980` only inside `proxy_network` (no host port publication), with
+`ssl.enable=false` / `ssl.termination=true` and `domain=${NEXTCLOUD_DOMAIN}`.
+
+## Prerequisites
+
+- Nextcloud setup from this README is running and reachable via its domain
+  (see *Nextcloud Setup*).
+- DNS record for `office.<your-domain>` points to the server.
+- The reverse proxy is running and its `nginx.conf` copies are in
+  `${NGINX_DATA_DIR}/config`.
+
+## Configuration
+
+1. In `nextcloud/.env`, set the domain without protocol:
+   ```bash
+   NEXTCLOUD_DOMAIN=<nextcloud.example.com>
+   ```
+   It must match the `server_name` in `proxy/nextcloud.conf`; coolwsd uses it
+   as the allowed WOPI origin (`domain`). No additional env var is needed for
+   the office hostname in the compose file.
+2. Deploy the Nextcloud stack with the wrapper (the service comes up with the
+   rest of the stack):
+   ```bash
+   ./scripts/compose.sh nextcloud up -d
+   ./scripts/compose.sh nextcloud ps   # collabora should be Up/healthy
+   ```
+3. Copy the office vhost into the proxy config directory and enable it:
+   ```bash
+   cp ./proxy/collabora.conf ${NGINX_DATA_DIR}/config/services-config/
+   ```
+   - Edit `${NGINX_DATA_DIR}/config/services-config/collabora.conf` and
+     replace every `office.<your-domain>` with your office hostname (HTTP and
+     HTTPS server blocks, certificate paths).
+   - In `${NGINX_DATA_DIR}/config/nginx.conf`, uncomment/add:
+     `include /etc/nginx/services-config/collabora.conf;`
+   - The vhost proxies all Collabora paths to the dynamically resolved
+     `collabora:9980` upstream over WebSocket-capable HTTP/1.1 with generous
+     timeouts; TLS terminates at nginx (certificate for `office.<your-domain>`).
+4. Issue the certificate for the office hostname (same pattern as the other
+   vhosts, with the profile-guarded one-shot certbot helper):
+   ```bash
+   ./scripts/compose.sh proxy --profile certbot run --rm certbot certonly \
+     --webroot -w /var/www/certbot-challenges \
+     -d office.<your-domain> \
+     --email <your-email@example.com> \
+     --agree-tos --no-eff-email
+   ```
+   Validate and apply the proxy config:
+   ```bash
+   docker exec nginx_reverse_proxy nginx -t
+   docker exec nginx_reverse_proxy nginx -s reload
+   ```
+
+## Nextcloud Office (richdocuments) wiring
+
+1. Install and enable the Nextcloud Office app (`richdocuments`):
+   ```bash
+   docker exec -u www-data nextcloud_app php occ app:install richdocuments
+   docker exec -u www-data nextcloud_app php occ app:enable richdocuments
+   ```
+2. Point richdocuments at the browser-reachable Collabora endpoint:
+   ```bash
+   docker exec -u www-data nextcloud_app php occ config:app:set richdocuments wopi_url \
+     --value="https://office.<your-domain>"
+   ```
+   (This is the same setting as *Administration Settings -> Office ->
+   Collabora Online server URL*.)
+3. Allow the office host as frame ancestor so the editor can be embedded in
+   the Nextcloud UI, and make sure Nextcloud's public URL is set:
+   ```bash
+   docker exec -u www-data nextcloud_app php occ config:system:set allowed_frame_ancestors \
+     --value='["https://office.<your-domain>"]' --type=json
+   docker exec -u www-data nextcloud_app php occ config:system:set overwrite.cli.url \
+     --value="https://<nextcloud.example.com>"
+   ```
+   If Nextcloud still reports a connection warning, verify
+   `trusted_proxies`/`overwriteprotocol` from *Nextcloud Setup* and that the
+   `collabora` container is on `proxy_network`.
+
+## Verification
+
+1. Check the proxy config and container health:
+   ```bash
+   docker exec nginx_reverse_proxy nginx -t
+   ./scripts/compose.sh nextcloud ps
+   docker exec nginx_reverse_proxy curl -fsS https://office.<your-domain>/hosting/capabilities
+   ```
+   The last command should return a JSON capabilities document from coolwsd
+   (run with `-k` only while testing a self-signed certificate).
+2. In Nextcloud, open an existing/new document (`.odt`, `.docx`, `.xlsx`) or
+   **Files -> + -> New document**. The test document must open in the
+   embedded Collabora editor, allow typing, and save back to Nextcloud.
+3. Troubleshooting: check `docker logs collabora` and
+   `/var/log/nginx/collabora_error.log` in the nginx container; a
+   `richdocuments` "Could not establish connection" error usually means
+   `wopi_url` is not the browser-reachable HTTPS office URL or the proxy
+   vhost/certificate is not active.
+
 # Watchtower Setup
 
 Watchtower automatically updates your Docker containers when new versions are available. It's particularly useful for keeping your services up-to-date with security patches and new features.
