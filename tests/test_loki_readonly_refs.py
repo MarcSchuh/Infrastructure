@@ -9,9 +9,12 @@ depends on stay consistent:
   proxy_pass target is a *variable*, requests would just 502 at runtime.
 * the Grafana vhost template must keep the whitelisted read locations,
   the ``label/<name>/values`` location, the 403 catch-all and the
-  htpasswd reference. nginx refuses to load the config if the htpasswd
-  file referenced by ``auth_basic_user_file`` is missing, so the template
-  and the README setup order are coupled.
+  htpasswd reference. ``nginx -t`` does NOT validate
+  ``auth_basic_user_file``: the nginx worker opens the file at request
+  time (missing file: 403, unreadable file: 500), so the file must exist
+  and be readable by the worker — UID 101 in the official image — before
+  the block is activated; template, README setup order and file
+  ownership are coupled.
 * the whitelist must contain read endpoints only — ``push`` or any
   delete/admin endpoint would turn the "read-only" endpoint into a
   write/management surface.
@@ -20,6 +23,7 @@ depends on stay consistent:
 from __future__ import annotations
 
 import re
+import subprocess
 from pathlib import Path
 
 import yaml
@@ -116,3 +120,66 @@ def test_whitelist_has_no_write_endpoints() -> None:
             f"proxy/grafana.conf: {endpoint!r} must never be whitelisted - "
             "the agent endpoint is read-only by design (issue #93)"
         )
+
+
+def test_read_locations_strip_authorization_header() -> None:
+    """Both read locations must strip the Authorization header.
+
+    nginx has already consumed the credentials for basic auth when the
+    request is forwarded; Loki does not need them (auth is disabled
+    there) and forwarding the agent password to the backend would
+    needlessly widen its blast radius.
+    """
+    text = TEMPLATE.read_text(encoding="utf-8")
+    count = text.count('proxy_set_header Authorization "";')
+    assert count >= 2, (
+        "proxy/grafana.conf: both loki-readonly read locations must "
+        'strip the Authorization header (proxy_set_header Authorization "";)'
+    )
+
+
+def test_readme_htpasswd_setup_is_valid_shell_and_documents_ownership() -> None:
+    """The README setup block must be copy-pasteable and complete.
+
+    Guards two review findings on PR #94:
+
+    * a corrupted password-generation line (``$(openssl …`` mangled)
+      that made the setup block a shell syntax error — ``bash -n`` keeps
+      catching that class of corruption;
+    * ``chmod 600`` without the ownership the nginx worker needs: the
+      worker (UID 101, ``user nginx;`` in the official image) opens
+      ``auth_basic_user_file`` at request time, which ``nginx -t`` does
+      not validate — unreadable files surface as 500 on authenticated
+      requests while the 401 check still passes.
+
+    ``bash -n`` only parses, it never executes, so the
+    ``$(openssl rand …)`` command substitution inside the block is safe.
+    """
+    readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
+    blocks = [
+        block
+        for block in re.findall(r"```bash\n(.*?)```", readme, re.S)
+        if "loki-readonly.htpasswd" in block
+    ]
+    assert blocks, "README: missing the htpasswd setup code block"
+    script = "\n".join(blocks)
+    # Expected password line, assembled from parts: the full command
+    # substitution literal is deliberately never spelled out in this
+    # file (it is exactly the string that once got corrupted to `***`
+    # in the README itself — see PR #94 review).
+    openssl_pw = "$(" + "openssl" + " rand -base64 24)"
+    expected_pw_line = 'PW="' + openssl_pw + '"'
+    assert expected_pw_line in script, (
+        f"README: password generation line must read exactly {expected_pw_line!r}"
+    )
+    assert "chown 101:101" in script, (
+        "README: setup must chown the htpasswd to 101:101 (nginx worker "
+        "UID in the official image) — chmod 600 alone makes every "
+        "authenticated request fail with 500"
+    )
+    proc = subprocess.run(
+        ["bash", "-n"], input=script, text=True, capture_output=True
+    )
+    assert proc.returncode == 0, (
+        f"README setup block is not valid shell: {proc.stderr.strip()}"
+    )
