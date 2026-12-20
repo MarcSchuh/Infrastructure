@@ -259,3 +259,43 @@ def test_nextcloud_redis_password_is_not_in_argv():
         " when redis-server is argv[0], so a fresh (root-owned) bind mount"
         " would let redis fail writing its RDB"
     )
+
+
+def test_nextcloud_redis_image_is_series_pinned():
+    """The redis image must pin a major.minor series, not a floating variant
+    tag: on 2026-12-20 the floating ``alpine`` tag silently moved from the
+    7.x to the 8.x image generation (Watchtower pulls it hourly), and the
+    8.x images dropped gosu in favor of setpriv - which crash-looped the
+    argv-free bootstrap twice on live (#71 -> #77) until the tool detection
+    became generation-aware. A series pin keeps Watchtower patch-level
+    updates while making a generation swap an explicit, reviewed change
+    (same policy as the MARIADB_VERSION pin)."""
+    compose = yaml.safe_load(
+        (REPO_ROOT / "nextcloud" / "docker-compose.nextcloud.yml").read_text()
+    )
+    image = compose["services"]["nextcloud_redis"]["image"]
+    env = {
+        key: value
+        for key, value in (
+            line.split("=", 1)
+            for line in (REPO_ROOT / "nextcloud" / "env.example")
+            .read_text()
+            .splitlines()
+            if "=" in line and not line.lstrip().startswith("#")
+        )
+    }
+    series_re = re.compile(r"^\d+\.\d+-alpine$")
+    fallback = re.fullmatch(
+        r"\$\{REDIS_VERSION:-(?P<default>[^}]+)\}", image.removeprefix("redis:")
+    )
+    assert fallback and series_re.match(fallback["default"]), (
+        "redis image must fall back to a major.minor series pin like"
+        f" 'redis:${{REDIS_VERSION:-8.2-alpine}}', got: {image}"
+    )
+    assert series_re.match(env.get("REDIS_VERSION", "")), (
+        "env.example REDIS_VERSION must be a major.minor series pin like"
+        f" '8.2-alpine', got: {env.get('REDIS_VERSION')!r}"
+    )
+    assert env["REDIS_VERSION"] == fallback["default"], (
+        "env.example and the compose fallback must agree on the redis series"
+    )
