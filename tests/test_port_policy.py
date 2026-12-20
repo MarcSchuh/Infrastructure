@@ -228,8 +228,10 @@ def test_jitsi_web_and_prosody_have_no_published_ports():
         "jitsi/jvb: 10000/udp is the required external media port"
     )
     jitsi_conf = (REPO_ROOT / "proxy" / "jitsi.conf").read_text()
-    assert "proxy_pass http://web:80" in jitsi_conf, (
-        "proxy/jitsi.conf must reach Jitsi web over jitsi_network"
+    assert "set $upstream_web web;" in jitsi_conf
+    assert "proxy_pass http://$upstream_web:80;" in jitsi_conf, (
+        "proxy/jitsi.conf must reach Jitsi web over jitsi_network "
+        "via a dynamically resolved upstream"
     )
 
 

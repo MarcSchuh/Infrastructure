@@ -14,9 +14,11 @@ The test harness provides:
 * self-signed certificates at every path referenced by an *active*
   ``ssl_certificate``/``ssl_certificate_key`` directive (e.g. the literal
   ``/etc/letsencrypt/live/<meet.example.com>/`` path in jitsi.conf)
-* ``--add-host`` entries for every upstream hostname referenced via
-  ``proxy_pass http://<host>:...`` (e.g. ``web``), because nginx resolves
-  upstream hostnames at config load time.
+* ``--add-host`` entries for every *static* upstream hostname referenced via
+  ``proxy_pass http://<host>:...``, because nginx resolves static upstream
+  hostnames at config load time. Variable upstreams (``proxy_pass
+  http://$upstream...``) are resolved at request time through the Docker DNS
+  resolver and therefore need no load-time host entries.
 """
 
 from __future__ import annotations
@@ -27,6 +29,9 @@ import subprocess
 from pathlib import Path
 
 import pytest
+import yaml
+
+from conftest import REPO_ROOT
 
 # Pinned by digest so a mutated or re-pushed tag cannot change what the
 # tests validate. Matches the production default from proxy/env.example
@@ -35,7 +40,7 @@ NGINX_IMAGE = "nginx:stable@sha256:2ece2c0e9b7e6585b9877609bb3d843d8fd336abc61a0
 
 CERT_RE = re.compile(r"^\s*ssl_certificate\s+(\S+);", re.MULTILINE)
 CERT_KEY_RE = re.compile(r"^\s*ssl_certificate_key\s+(\S+);", re.MULTILINE)
-UPSTREAM_RE = re.compile(r"proxy_pass\s+https?://([^:/\s]+)")
+UPSTREAM_RE = re.compile(r"proxy_pass\s+https?://([^:/\s$][^:/\s]*)")
 INCLUDE_RE = re.compile(r"^\s*include\s+/etc/nginx/services-config/(\S+);", re.MULTILINE)
 
 PROXY_DIR = Path(__file__).resolve().parents[1] / "proxy"
@@ -46,6 +51,7 @@ SERVICE_CONFS = [
     "grafana.conf",
     "status.conf",
 ]
+PROXY_CONFS = ["nginx.conf", *SERVICE_CONFS]
 
 
 def active_text(*texts: str) -> str:
@@ -189,3 +195,153 @@ def test_service_conf_valid(docker_cmd: str, tmp_path: Path, conf_name: str) -> 
     tree.write_main_conf(main_conf)
     hosts = tree.provision_requirements(main_conf, conf_text)
     run_nginx_t(docker_cmd, tree, hosts)
+
+
+# ---------------------------------------------------------------------------
+# Layer A: every upstream that points at a Compose service must be resolved
+# dynamically through Docker's embedded DNS at request time. Static
+# ``proxy_pass http://<service>:<port>`` resolves once at config load and
+# keeps dialing the old container IP after a recreate (silent 502s, #59).
+# ---------------------------------------------------------------------------
+
+
+def compose_service_names() -> set[str]:
+    """Service names and default container names from all stack compose files."""
+    names: set[str] = set()
+    for compose_file in sorted(REPO_ROOT.glob("*/docker-compose*.yml")):
+        if compose_file.name.endswith(".local.yml"):
+            continue
+        doc = yaml.safe_load(compose_file.read_text()) or {}
+        for service_name, service in (doc.get("services") or {}).items():
+            names.add(service_name)
+            container_name = (service or {}).get("container_name")
+            if isinstance(container_name, str):
+                # Resolve ${VAR:-default} to its default value.
+                match = re.fullmatch(r"\$\{\w+:-([^}]+)\}", container_name)
+                if match:
+                    names.add(match.group(1))
+                elif "${" not in container_name:
+                    names.add(container_name)
+    return names
+
+
+class ConfScope:
+    def __init__(self, kind: str, header: str, parent: "ConfScope | None") -> None:
+        self.kind = kind
+        self.header = header
+        self.parent = parent
+        self.directives: list[str] = []
+        self.children: list[ConfScope] = []
+
+    def walk(self):
+        yield self
+        for child in self.children:
+            yield from child.walk()
+
+    def chain(self):
+        node: ConfScope | None = self
+        while node is not None:
+            yield node
+            node = node.parent
+
+
+def parse_conf(text: str) -> ConfScope:
+    root = ConfScope("file", "", None)
+    current = root
+    for raw_line in text.splitlines():
+        if raw_line.lstrip().startswith("#"):
+            continue
+        line = raw_line.strip()
+        if not line:
+            continue
+        if line.endswith("{"):
+            header = line[:-1].strip()
+            kind = header.split()[0] if header else ""
+            scope = ConfScope(kind, header, current)
+            current.children.append(scope)
+            current = scope
+        elif line == "}":
+            assert current.parent is not None, "unbalanced nginx config braces"
+            current = current.parent
+        else:
+            current.directives.append(line)
+    assert current is root, "unbalanced nginx config braces"
+    return root
+
+
+def scope_directives(scope: ConfScope, name: str) -> list[str]:
+    return [
+        line
+        for line in scope.directives
+        if line.split(None, 1)[0] == name
+    ]
+
+
+def test_proxy_pass_to_compose_service_uses_variable_and_resolver():
+    services = compose_service_names()
+    assert {"nextcloud_app", "nextcloud_whiteboard", "wordpress", "web", "grafana"} <= services
+
+    problems: list[str] = []
+    seen_proxy_pass = 0
+    for conf_name in PROXY_CONFS:
+        text = (PROXY_DIR / conf_name).read_text()
+        root = parse_conf(text)
+        for scope in root.walk():
+            for directive in scope_directives(scope, "proxy_pass"):
+                seen_proxy_pass += 1
+                line = conf_name + ": " + directive
+                target = directive.split(None, 1)[1].rstrip(";")
+                match = re.fullmatch(r"https?://([A-Za-z0-9_.-]+)(?::\d+)?(?:/.*)?", target)
+                if match and match.group(1) in services:
+                    problems.append(
+                        f"{line} uses a static Compose upstream '{match.group(1)}' "
+                        "(resolved only at config load; use a variable upstream)"
+                    )
+                    continue
+                var_match = re.fullmatch(r"https?://\$(\w+)(?::\d+)?", target)
+                if not var_match:
+                    continue
+                var_name = var_match.group(1)
+                # With a variable in proxy_pass, a URI part would replace the
+                # original request URI instead of preserving it. Prefix
+                # stripping belongs in an explicit rewrite.
+                if "/" in target.split(var_name, 1)[1]:
+                    problems.append(f"{line} has a URI part with a variable upstream")
+                set_re = re.compile(rf"set\s+\${re.escape(var_name)}\s+([A-Za-z0-9_.-]+);$")
+                definitions = [
+                    set_re.match(d).group(1)
+                    for node in scope.chain()
+                    for d in scope_directives(node, "set")
+                    if set_re.match(d)
+                ]
+                if not definitions:
+                    problems.append(f"{line}: variable ${var_name} is never set")
+                elif not any(host in services for host in definitions):
+                    problems.append(
+                        f"{line}: ${var_name} resolves to {definitions}, not a Compose service"
+                    )
+                resolvers = [
+                    d
+                    for node in scope.chain()
+                    for d in scope_directives(node, "resolver")
+                ]
+                if not any(
+                    re.search(r"\b127\.0\.0\.11\b", d)
+                    and "valid=10s" in d
+                    and "ipv6=off" in d
+                    for d in resolvers
+                ):
+                    problems.append(
+                        f"{line}: no reachable 'resolver 127.0.0.11 valid=10s ipv6=off' "
+                        "in location/server/http context"
+                    )
+    assert seen_proxy_pass > 0
+    assert not problems, "\n".join(problems)
+
+
+def test_ssl_params_resolver_stays_dedicated_to_ocsp():
+    """The resolver in ssl-params.conf serves OCSP stapling (public DNS);
+    Docker's 127.0.0.11 must not replace or shadow it."""
+    text = (PROXY_DIR / "ssl-params.conf").read_text()
+    assert "resolver 1.1.1.1 1.0.0.1 valid=300s;" in text
+    assert "127.0.0.11" not in text
