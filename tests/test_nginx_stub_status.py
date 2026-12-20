@@ -21,13 +21,25 @@ green for every one of these failures):
   Note curl -f treats 3xx as success, so a missing /health location
   keeps the healthcheck green via a stray redirect — it must serve
   stub_status itself, not just "not fail".
+* The scrape URI host, the status.conf ``server_name`` and the proxy
+  compose's ``NGINX_CONTAINER_NAME`` default are the SAME name in three
+  places. Change one without the others and every scrape falls through
+  to the default server again (the exact incident above).
 * The connection metrics must stay unreachable from the public side:
-  ``deny all`` plus allows restricted to the Docker-internal pools that
-  actually carry the scrape (proxy_network lives in 172.16.0.0/12,
-  monitoring_network in 192.168.0.0/16, and the in-container healthcheck
-  arrives as 127.0.0.1). Public clients reach nginx via DNAT and keep
-  their original source address, so these ranges are not spoofable
-  from outside.
+  ``deny all`` plus allows restricted to the Docker-internal sources
+  that actually carry the requests — the scrape arrives over
+  proxy_network (Docker's 172.16.0.0/12 pool, live-observed source
+  172.21.0.8; nginx is not on monitoring_network, so no 192.168.0.0/16
+  allow is needed), and the in-container healthcheck arrives as
+  loopback (127.0.0.1 AND ::1 — curl may resolve "localhost" to ::1
+  in IPv6-enabled containers). Public clients reach nginx via DNAT and
+  keep their original source address, so these ranges are not
+  spoofable from outside.
+* A fresh README setup must copy every file the nginx.conf template
+  ACTIVELY includes into ``${NGINX_DATA_DIR}/config/services-config``.
+  The template include is live cargo: a missing file kills the nginx
+  container at start (``open() ... failed``) on every from-scratch
+  install while CI stays green (review finding on PR #99).
 """
 
 from __future__ import annotations
@@ -44,6 +56,7 @@ MONITORING_COMPOSE = REPO_ROOT / "monitoring" / "docker-compose.monitoring.yml"
 PROXY_COMPOSE = REPO_ROOT / "proxy" / "docker-compose.proxy.yml"
 NGINX_CONF = REPO_ROOT / "proxy" / "nginx.conf"
 STATUS_CONF = REPO_ROOT / "proxy" / "status.conf"
+README = REPO_ROOT / "README.md"
 
 
 def _exporter_scrape_uri() -> tuple[str, str]:
@@ -60,18 +73,14 @@ def _exporter_scrape_uri() -> tuple[str, str]:
     )
 
 
-# Docker-internal address pools observed live on this host. The scrape
-# can arrive over either shared network; 127.0.0.1 is the in-container
-# healthcheck.
-REQUIRED_ALLOWS = {"127.0.0.1", "172.16.0.0/12", "192.168.0.0/16"}
-
-
-def _active_lines(text: str):
-    """Yield non-comment, non-empty lines."""
-    for line in text.splitlines():
-        stripped = line.strip()
-        if stripped and not stripped.startswith("#"):
-            yield stripped
+# Docker-internal sources that legitimately reach stub_status: the
+# scrape arrives over proxy_network (live-observed source 172.21.0.8,
+# inside Docker's 172.16.0.0/12 default pool), the in-container
+# healthcheck arrives as loopback — 127.0.0.1 AND ::1: curl resolves
+# "localhost" to ::1 in IPv6-enabled containers, and a missing ::1
+# allow makes the healthcheck fail with 403 right after rollout
+# (caught live in PR #99 review verification).
+REQUIRED_ALLOWS = {"127.0.0.1", "::1", "172.16.0.0/12"}
 
 
 def test_status_conf_is_actively_included():
@@ -139,28 +148,110 @@ def test_stub_status_serves_the_proxy_healthcheck():
             f"{STATUS_CONF.name}: no 'server_name' containing 'localhost' "
             "for the proxy healthcheck"
         )
-    if not re.search(r"location\s+/health\s*\{", status):
+    health_block = re.search(
+        r"location\s+/health\s*\{(?P<body>.*?)\}", status, re.DOTALL
+    )
+    if not health_block or "stub_status" not in health_block.group("body"):
         problems.append(
-            f"{STATUS_CONF.name}: no 'location /health' for the proxy "
-            "healthcheck"
+            f"{STATUS_CONF.name}: 'location /health' must serve stub_status "
+            "ITSELF — the healthcheck must get a 200 from stub_status, not "
+            "pass vacuously on a redirect (curl -f treats 3xx as success)"
         )
     assert not problems, "\n".join(problems)
 
 
 def test_stub_status_is_denied_to_public_sources():
     """Connection metrics must only be reachable from Docker-internal
-    sources; everything else must hit 'deny all'."""
+    sources; everything else must hit 'deny all'. The allow-list is
+    EXACT: adding a range opens the metrics surface and must be a
+    conscious decision recorded here (review finding on PR #99: a
+    192.168.0.0/16 allow had slipped in although nginx is not on
+    monitoring_network — it would have opened the endpoints to arbitrary
+    LAN/VPN clients in that range)."""
     status = STATUS_CONF.read_text()
-    allows = set(re.findall(r"allow\s+([^;]+);", status))
+    allows = {a.strip() for a in re.findall(r"allow\s+([^;]+);", status)}
 
     problems = []
     if "deny all;" not in status:
         problems.append(f"{STATUS_CONF.name}: no 'deny all;' fallback")
-    missing = REQUIRED_ALLOWS - {a.strip() for a in allows}
-    if missing:
+    if missing := (REQUIRED_ALLOWS - allows):
         problems.append(
             f"{STATUS_CONF.name}: allow-list misses {sorted(missing)} — "
             "the scrape would be denied (403) when it arrives over that "
             "Docker pool"
         )
+    if extra := (allows - REQUIRED_ALLOWS):
+        problems.append(
+            f"{STATUS_CONF.name}: allow-list is broader than needed: "
+            f"{sorted(extra)} — every range here opens /nginx_status "
+            "and /health to that whole address space; if a scrape really "
+            "arrives from a new pool, add it here AND to REQUIRED_ALLOWS "
+            "deliberately"
+        )
+    assert not problems, "\n".join(problems)
+
+
+def test_scrape_host_matches_proxy_container_name_default():
+    """Scrape URI host, server_name and the NGINX_CONTAINER_NAME default
+    are one name in three places — change them together or not at all.
+
+    The exporter resolves and sends the proxy's *container name* as
+    Host header. If someone changes the default in
+    proxy/docker-compose.proxy.yml without updating the scrape URI and
+    the status.conf server_name, every scrape falls through to the
+    default server again — the exact incident this file guards against.
+    The coupling predates this PR; the active include is what makes it
+    load-bearing, so the test turns the silent breakage into a red CI.
+    """
+    m = re.search(
+        r"NGINX_CONTAINER_NAME:-([A-Za-z0-9_.-]+)\}", PROXY_COMPOSE.read_text()
+    )
+    assert m, "proxy compose: no NGINX_CONTAINER_NAME default found"
+    default_name = m.group(1)
+
+    host, _ = _exporter_scrape_uri()
+    assert host == default_name, (
+        f"scrape URI host '{host}' != NGINX_CONTAINER_NAME default "
+        f"'{default_name}' — update scrape URI, status.conf server_name "
+        "and the compose default together"
+    )
+    status = STATUS_CONF.read_text()
+    assert any(
+        default_name in names.split()
+        for names in re.findall(r"server_name\s+([^;]+);", status)
+    ), (
+        f"{STATUS_CONF.name}: server_name misses the container-name default "
+        f"'{default_name}'"
+    )
+
+
+def test_readme_copies_every_included_services_config():
+    """Fresh-setup guard (review finding on PR #99): every file the
+    nginx.conf template ACTIVELY includes must appear in the README's
+    copy block. A missing cp kills the nginx container at start on a
+    from-scratch install while CI stays green."""
+    conf = NGINX_CONF.read_text()
+    readme = README.read_text()
+
+    included = set()
+    for line in conf.splitlines():
+        if line.strip().startswith("#"):
+            continue
+        m = re.match(
+            r"\s*include\s+/etc/nginx/services-config/([^;]+);", line
+        )
+        if m:
+            included.add(m.group(1))
+
+    problems = []
+    for name in sorted(included):
+        target = (
+            f"cp ./proxy/{name} ${{NGINX_DATA_DIR}}/config/services-config"
+        )
+        if target not in readme:
+            problems.append(
+                f"README.md: missing '{target}' — nginx.conf includes "
+                f"{name}; a fresh setup dies at nginx start "
+                "(open() failed)"
+            )
     assert not problems, "\n".join(problems)
