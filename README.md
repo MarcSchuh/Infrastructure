@@ -287,6 +287,7 @@ cp ./proxy/nginx.conf ${NGINX_DATA_DIR}/config
 cp ./proxy/ssl-params.conf ${NGINX_DATA_DIR}/config
 cp ./proxy/security-headers.conf ${NGINX_DATA_DIR}/config
 cp ./proxy/jitsi.conf ${NGINX_DATA_DIR}/config/services-config
+cp ./proxy/status.conf ${NGINX_DATA_DIR}/config/services-config
 ```
 
 3. Set proper permissions:
