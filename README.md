@@ -897,6 +897,7 @@ Watchtower automatically updates your Docker containers when new versions are av
    - `WATCHTOWER_NOTIFICATIONS`: notification type - set to `email` to enable, leave empty to disable
    - `WATCHTOWER_NOTIFICATION_EMAIL_*`: SMTP server, port, credentials, sender and recipient for the update reports
    - `WATCHTOWER_NOTIFICATION_REPORT`: send a session report; it is only mailed when a run updated or failed containers, so no-op runs stay silent
+   - `WATCHTOWER_NO_STARTUP_MESSAGE`: suppress the "started" message sent on every container start, so mail arrives only for updated/failed runs; unset it temporarily to use the startup mail as a delivery-path smoke test
 
 ## Deployment
 
