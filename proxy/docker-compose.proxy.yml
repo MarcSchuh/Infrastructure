@@ -29,20 +29,25 @@ services:
       timeout: 10s
       retries: 3
       start_period: 10s
-    # logging:
-    #   driver: "loki"
-    #   options:
-    #     loki-url: "http://monitoring_loki:3100/loki/api/v1/push"
-    #     loki-retries: "5"
-    #     loki-batch-size: "400"
-    #     loki-external-labels: "container_name={{.Name}},service=nginx"
-    #     loki-timeout: "10s"
-    #     loki-tenant-id: "proxy"
+    logging:
+      driver: "loki"
+      options:
+        loki-url: "http://localhost:3100/loki/api/v1/push"
+        loki-retries: "5"
+        loki-batch-size: "400"
+        loki-external-labels: "container_name={{.Name}},service=proxy"
+        loki-timeout: "10s"
+        loki-tenant-id: "proxy"
 
   # ------------------------------------------------------
   # Certbot (handles Let's Encrypt certificates)
   # ------------------------------------------------------
   certbot:
+    # One-shot helper, not a service: plain `up -d` must skip it, otherwise
+    # Docker runs the bare certbot default command which cannot configure a
+    # webserver inside its own container and exits 1. Invoke explicitly with
+    # explicit args: `docker compose --profile certbot -f ... run --rm certbot ...`.
+    profiles: ["certbot"]
     image: certbot/certbot:${CERTBOT_VERSION:-latest}
     container_name: ${CERTBOT_CONTAINER_NAME:-certbot_le}
     restart: no
@@ -55,15 +60,15 @@ services:
       - ${NGINX_DATA_DIR}/certbot-logs:/var/log/letsencrypt
     networks:
       - proxy_network
-    # logging:
-    #   driver: "loki"
-    #   options:
-    #     loki-url: "http://monitoring_loki:3100/loki/api/v1/push"
-    #     loki-retries: "5"
-    #     loki-batch-size: "400"
-    #     loki-external-labels: "container_name={{.Name}},service=certbot"
-    #     loki-timeout: "10s"
-    #     loki-tenant-id: "proxy"
+    logging:
+      driver: "loki"
+      options:
+        loki-url: "http://localhost:3100/loki/api/v1/push"
+        loki-retries: "5"
+        loki-batch-size: "400"
+        loki-external-labels: "container_name={{.Name}},service=proxy"
+        loki-timeout: "10s"
+        loki-tenant-id: "proxy"
 
 networks:
   proxy_network:

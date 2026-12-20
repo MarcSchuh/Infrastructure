@@ -23,6 +23,15 @@ services:
       timeout: 10s
       retries: 3
       start_period: 30s
+    logging:
+      driver: "loki"
+      options:
+        loki-url: "http://localhost:3100/loki/api/v1/push"
+        loki-retries: "5"
+        loki-batch-size: "400"
+        loki-external-labels: "container_name={{.Name}},service=monitoring"
+        loki-timeout: "10s"
+        loki-tenant-id: "monitoring"
 
   # Node Exporter for host metrics
   node_exporter:
@@ -55,10 +64,23 @@ services:
     networks:
       - monitoring_network
     healthcheck:
-      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:9100/metrics"]
+      # Full body read to /dev/null: --spider would discard the body
+      # mid-write, and every remaining metric-family write then fails
+      # with "connection reset by peer" - one error line per family,
+      # ~294 per probe at 30s cadence (live incident 2026-12-20).
+      test: ["CMD", "wget", "-q", "--tries=1", "-O", "/dev/null", "http://localhost:9100/metrics"]
       interval: 30s
       timeout: 10s
       retries: 3
+    logging:
+      driver: "loki"
+      options:
+        loki-url: "http://localhost:3100/loki/api/v1/push"
+        loki-retries: "5"
+        loki-batch-size: "400"
+        loki-external-labels: "container_name={{.Name}},service=monitoring"
+        loki-timeout: "10s"
+        loki-tenant-id: "monitoring"
 
   # cAdvisor for container metrics
   cadvisor:
@@ -96,6 +118,15 @@ services:
       interval: 30s
       timeout: 10s
       retries: 3
+    logging:
+      driver: "loki"
+      options:
+        loki-url: "http://localhost:3100/loki/api/v1/push"
+        loki-retries: "5"
+        loki-batch-size: "400"
+        loki-external-labels: "container_name={{.Name}},service=monitoring"
+        loki-timeout: "10s"
+        loki-tenant-id: "monitoring"
 
   # Grafana for visualization
   grafana:
@@ -106,12 +137,26 @@ services:
     volumes:
       - ${MONITORING_DATA_DIR}/grafana:/var/lib/grafana
       - ${MONITORING_DATA_DIR}/grafana_logs:/var/log/grafana
+      - ${MONITORING_DATA_DIR}/grafana/provisioning:/etc/grafana/provisioning:ro
     environment:
       - GF_SECURITY_ADMIN_USER=${GRAFANA_ADMIN_USER:-admin}
       - GF_SECURITY_ADMIN_PASSWORD=${GRAFANA_ADMIN_PASSWORD:-admin}
       - GF_USERS_ALLOW_SIGN_UP=false
+      # Public URL for links in alert notifications ("View alert"). Set the
+      # real value (e.g. https://grafana.example.com) in the gitignored
+      # monitoring/.env once the reverse-proxy vhost is active.
+      - GF_SERVER_ROOT_URL=${GF_SERVER_ROOT_URL:-http://localhost:3000}
       - GF_LOG_MODE=file
       - GF_LOG_LEVEL=info
+      # Alert delivery (issue #82): real SMTP credentials belong only in
+      # the gitignored monitoring/.env, never in the repo.
+      - GF_SMTP_ENABLED=${GF_SMTP_ENABLED:-false}
+      - GF_SMTP_HOST=${GF_SMTP_HOST:-}
+      - GF_SMTP_USER=${GF_SMTP_USER:-}
+      - GF_SMTP_PASSWORD=${GF_SMTP_PASSWORD:-}
+      - GF_SMTP_FROM_ADDRESS=${GF_SMTP_FROM_ADDRESS:-}
+      - GF_SMTP_FROM_NAME=${GF_SMTP_FROM_NAME:-Grafana}
+      - ALERT_EMAIL_TO=${ALERT_EMAIL_TO:-}
     networks:
       - proxy_network
       - monitoring_network
@@ -121,6 +166,15 @@ services:
       timeout: 10s
       retries: 3
       start_period: 30s
+    logging:
+      driver: "loki"
+      options:
+        loki-url: "http://localhost:3100/loki/api/v1/push"
+        loki-retries: "5"
+        loki-batch-size: "400"
+        loki-external-labels: "container_name={{.Name}},service=monitoring"
+        loki-timeout: "10s"
+        loki-tenant-id: "monitoring"
 
   # Loki for log aggregation
   loki:
@@ -131,16 +185,33 @@ services:
     volumes:
       - ${MONITORING_DATA_DIR}/loki/config:/etc/loki
       - ${MONITORING_DATA_DIR}/loki/data:/loki/data
+      - ${MONITORING_DATA_DIR}/loki/compactor:/loki/compactor
+    ports:
+      # Loopback only: the Docker loki logging driver runs in the host
+      # dockerd context, where the container DNS name monitoring_loki does
+      # not resolve. Never publish this on the WAN interface (port matrix).
+      - "127.0.0.1:3100:3100"
     command: -config.file=/etc/loki/loki-config.yml -config.expand-env=true
     networks:
       - monitoring_network
-      - nextcloud_network  
-    healthcheck:
-      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:3100/ready"]
-      interval: 30s
-      timeout: 10s
-      retries: 3
-      start_period: 30s
+      - nextcloud_network
+      # proxy_network: lets the nginx reverse proxy resolve Loki via Docker
+      # DNS for the read-only agent endpoint (proxy/grafana.conf + README,
+      # "Agent read-only log access", issue #93). Publishes no extra port.
+      - proxy_network  
+    # No healthcheck on purpose: the grafana/loki image ships neither a
+    # shell nor an HTTP client since 3.6.0 (grafana/loki#20149), so any
+    # in-container probe fails structurally and would mark the container
+    # unhealthy forever regardless of its real state. Health monitoring
+    # lives in the alerting pipeline instead: every rule uses
+    # execErrState Error (DatasourceError when Loki is down), and the
+    # "log ingestion stalled" rule in grafana/provisioning/alerting/rules.yml
+    # fires when no container log lines arrive within 5 minutes.
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
 
   # Promtail for log collection
   promtail:
@@ -154,11 +225,17 @@ services:
     command: -config.file=/etc/promtail/promtail-config.yml
     networks:
       - monitoring_network
-    healthcheck:
-      test: ["CMD", "bash -c 'printf \"GET / HTTP/1.1\n\n\" > /dev/tcp/127.0.0.1/9080; exit $?;'"]
-      interval: 30s
-      timeout: 10s
-      retries: 3
+    # No healthcheck on purpose: the promtail image is based on busybox
+    # without bash (and without wget), so the previous bash /dev/tcp probe
+    # could never start at all. Accepted gap: the "log ingestion stalled"
+    # rule watches the loki Docker driver pipeline ({service=~".+"});
+    # promtail's host-log shipping is deliberately NOT covered until the
+    # Alloy migration (issue #34) - promtail is deprecated upstream anyway.
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
 
   nginx_exporter:
     image: nginx/nginx-prometheus-exporter:${NGINX_EXPORTER_VERSION:-latest}
@@ -169,6 +246,15 @@ services:
     networks:
       - proxy_network
       - monitoring_network
+    logging:
+      driver: "loki"
+      options:
+        loki-url: "http://localhost:3100/loki/api/v1/push"
+        loki-retries: "5"
+        loki-batch-size: "400"
+        loki-external-labels: "container_name={{.Name}},service=monitoring"
+        loki-timeout: "10s"
+        loki-tenant-id: "monitoring"
 
   fail2ban:
     image: crazymax/fail2ban:latest
@@ -190,7 +276,16 @@ services:
       timeout: 5s
       retries: 3
       start_period: 10s
-        
+    logging:
+      driver: "loki"
+      options:
+        loki-url: "http://localhost:3100/loki/api/v1/push"
+        loki-retries: "5"
+        loki-batch-size: "400"
+        loki-external-labels: "container_name={{.Name}},service=monitoring"
+        loki-timeout: "10s"
+        loki-tenant-id: "monitoring"
+
 networks:
   proxy_network:
     external: true

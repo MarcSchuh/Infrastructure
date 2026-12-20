@@ -71,9 +71,11 @@ cd "$PROXY_DIR" || {
     exit 1
 }
 
-if ! docker compose -f docker-compose.proxy.yml run --rm certbot \
+# certbot is a profile-guarded one-shot helper: plain `up -d` skips it, so
+# every explicit invocation must pass --profile certbot.
+if ! docker compose --profile certbot -f docker-compose.proxy.yml run --rm certbot \
     renew --webroot -w /var/www/certbot-challenges --no-random-sleep-on-renew; then
-    alert "certificate renewal failed - run manually: cd $PROXY_DIR && docker compose -f docker-compose.proxy.yml run --rm certbot renew"
+    alert "certificate renewal failed - run manually: cd $PROXY_DIR && docker compose --profile certbot -f docker-compose.proxy.yml run --rm certbot renew"
     exit 1
 fi
 

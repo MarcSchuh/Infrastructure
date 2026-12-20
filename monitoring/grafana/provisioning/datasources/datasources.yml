@@ -1,0 +1,21 @@
+apiVersion: 1
+
+# Datasources used by the provisioned alert rules (issue #82). Both services
+# resolve via Docker DNS on monitoring_network.
+datasources:
+  - name: Prometheus
+    uid: prometheus
+    type: prometheus
+    access: proxy
+    url: http://prometheus:9090
+    isDefault: true
+    jsonData:
+      timeInterval: 15s
+
+  - name: Loki
+    uid: loki
+    type: loki
+    access: proxy
+    url: http://loki:3100
+    jsonData:
+      maxLines: 1000
