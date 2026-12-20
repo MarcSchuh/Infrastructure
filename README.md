@@ -938,7 +938,8 @@ Watchtower automatically updates your Docker containers when new versions are av
      - (`WATCHTOWER_ROLLING_RESTART`: Enable rolling restarts (default: true))
 2. Configure update notifications (email, see `watchtower/env.example`):
    - `WATCHTOWER_NOTIFICATION_URL`: shoutrrr SMTP URL, e.g. `smtp://<user>:<password>@<host>:587/?from=<from>&to=<recipient>` - STARTTLS is the default on port 587; percent-encode special characters in user and password (`@` as `%40`); the value may alternatively be a path to a file containing the URL. Leave it empty to disable notifications.
-   - `WATCHTOWER_NOTIFICATION_REPORT`: send a session report; it is only mailed when a run updated or failed containers, so no-op runs stay silent
+   - `WATCHTOWER_NOTIFICATION_REPORT`: send the session report as the notification; by default it is mailed after every run, no-op runs included
+   - `WATCHTOWER_NOTIFICATION_REPORT_SKIP_UNCHANGED`: suppress the session report for runs in which no container needs a notification, so no-op runs stay silent and mail arrives only when a run updated or failed containers
    - `WATCHTOWER_NOTIFICATIONS_DELAY`: seconds between notifications when multiple containers are updated at once
    - `WATCHTOWER_NO_STARTUP_MESSAGE`: suppress the "started" message sent on every container start, so mail arrives only for updated/failed runs; unset it temporarily to use the startup mail as a delivery-path smoke test
 
