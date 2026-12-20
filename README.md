@@ -598,7 +598,7 @@ This section describes how to set up Nextcloud with MariaDB, Redis, and fail2ban
     - Other relevant settings include:
         - `NEXTCLOUD_VERSION`: Nextcloud version (default: latest) - pin to the major series you run (e.g. `31`), so Watchtower only applies in-series updates; bump the major manually, one at a time
         - `MARIADB_VERSION`: MariaDB major-series pin (default: 11.4, the LTS series of the reference deployment) - Watchtower still applies patch-level updates, major upgrades are manual
-        - `REDIS_VERSION`: Redis major-series pin including the image variant (default: `8.2-alpine`) - Watchtower still applies patch-level updates, major upgrades are manual
+        - `REDIS_VERSION`: Redis major-series pin including the image variant (default: `8.12-alpine`) - Watchtower still applies patch-level updates, major upgrades are manual
         - `DB_NAME`: Database name
         - `DB_USER`: Database user
         - `PHP_UPLOAD_LIMIT`: Maximum upload size (default: 16GB)
@@ -727,7 +727,7 @@ docker restart nginx_reverse_proxy
     - Set up email server via the `Administration Settings / Basic Settings` after logging in to your nextcloud instance.
     - Under 'Administration Settings' go to 'Overview' (on the left side) and check/fix the 'Security & setup warnings'
 
-> **Note**: The Nextcloud containers are automatically updated by Watchtower when new versions are available. No manual update is required. MariaDB is pinned to a major series (`MARIADB_VERSION`, currently `11.4`, an LTS series) and Redis to `8.2-alpine` (`REDIS_VERSION`): Watchtower still applies patch-level updates automatically, but major upgrades are performed manually with a verified database backup.
+> **Note**: The Nextcloud containers are automatically updated by Watchtower when new versions are available. No manual update is required. MariaDB is pinned to a major series (`MARIADB_VERSION`, currently `11.4`, an LTS series) and Redis to `8.12-alpine` (`REDIS_VERSION`): Watchtower still applies patch-level updates automatically, but major upgrades are performed manually with a verified database backup.
 
 ## Maintenance
 
