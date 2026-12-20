@@ -97,6 +97,32 @@ Manual run:
 sudo systemctl start certbot-renew.service
 ```
 
+## Watchtower Update Watchdog
+
+Watchtower is deliberately left self-updating (no
+`com.centurylinklabs.watchtower.enable=false` label): the updater receives the
+same hourly HH:13:10 security-fix window as the other containers. The
+socket-proxy remains manual because stopping it would break Watchtower's own
+API connection. Trade-off: a broken self-update would stop all updates and
+Watchtower's own failure notifications, so liveness is watched externally.
+
+Grafana provisioned rules in
+`monitoring/grafana/provisioning/alerting/watchtower-watchdog.yml` alert via
+the `email-alerts` contact point (Grafana SMTP, independent of Watchtower):
+
+- `watchtower-no-successful-run` (Loki): no `Update session completed`
+  (`nickfedor/watchtower`) or `Session done` (legacy v1) line from
+  `{service="watchtower"}` within 2h (hourly window plus tolerance).
+- `watchtower-container-missing` (Prometheus/cAdvisor):
+  `container_last_seen{name="watchtower"}` older than 90 minutes (secondary
+  signal; `noDataState: OK`).
+
+If the cAdvisor container-name label is unavailable in this deployment (see
+*Monitoring* below), the Prometheus series is absent and that rule stays
+silent; the independent Loki completion-log rule remains the primary
+successful-run detector. Deploy/prerequisites are covered in the README
+*Watchtower Setup -> Liveness watchdog* section.
+
 ## Monitoring
 
 cAdvisor mounts the host root read-only, but `/rootfs/run` is masked with a
