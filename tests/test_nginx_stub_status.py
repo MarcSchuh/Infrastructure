@@ -1,9 +1,10 @@
 """Layer A: keep the nginx_exporter stub_status wiring consistent.
 
-Live incident 2026-12-20: ``monitoring_nginx_exporter`` logged ~106
-``error getting stats`` lines/day (every 15s scrape), because the proxy
-answered ``/nginx_status`` with 301 -> 404: ``proxy/status.conf`` ships
-a stub_status server block, but the include in ``proxy/nginx.conf`` was
+Live incident 2026-12-20: ``monitoring_nginx_exporter`` logged one
+``error getting stats`` line per Prometheus scrape — every 15s, ~20 per
+5-minute window, ~5,760/day — because the proxy answered
+``/nginx_status`` with 301 -> 404: ``proxy/status.conf`` ships a
+stub_status server block, but the include in ``proxy/nginx.conf`` was
 commented out, and even enabled as-is it would not have matched — the
 exporter sends ``Host: nginx_reverse_proxy`` while the block only
 declared ``server_name localhost``.
