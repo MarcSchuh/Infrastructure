@@ -101,7 +101,7 @@ Using the root account is generally not recommended, therefore one should create
 Deploy and operate every stack through `scripts/compose.sh` from the repository root instead of calling `docker compose -f ...` directly:
 
 ```bash
-./scripts/compose.sh <stack> <compose-args...>
+# Usage: ./scripts/compose.sh <stack> <compose-args...>
 
 # examples
 ./scripts/compose.sh nextcloud up -d
@@ -252,7 +252,7 @@ sudo apt install docker-ce docker-ce-cli containerd.io docker-buildx-plugin dock
 
 2. Add your user to the docker group (to run Docker without sudo):
 ```bash
-sudo usermod -aG docker <user>
+sudo usermod -aG docker "$USER"
 ```
 
 # Jitsi and Reverse Proxy Setup
@@ -439,10 +439,10 @@ are the only notification channels.
 
 To add users to Jitsi:
 ```bash
- docker exec -it jitsi_prosody prosodyctl --config /config/prosody.cfg.lua register <username> <jitsi_domain> <password>
+ docker exec -it jitsi_prosody prosodyctl --config /config/prosody.cfg.lua register '<username>' '<jitsi_domain>' '<password>'
 ```
 which starts with a space, since prepending the command with a space (usually) keeps it out of the shell history.
-If the password contains spaces, put quoutation marks around it.
+Replace the quoted placeholders; if the password contains spaces, keep the quotation marks around it.
 
 ## Verification
 
@@ -881,7 +881,8 @@ docker restart nginx_reverse_proxy
 
 2. Unban an IP if needed:
     ```bash
-    docker exec nextcloud_fail2ban fail2ban-client set nextcloud unbanip <ip_address>
+    ip_address="203.0.113.7"   # the IP to unban
+    docker exec nextcloud_fail2ban fail2ban-client set nextcloud unbanip "$ip_address"
     ```
 
 ## Troubleshooting
@@ -946,7 +947,7 @@ port `9980` only inside `proxy_network` (no host port publication), with
 
 1. In `nextcloud/.env`, set the domain without protocol:
    ```bash
-   NEXTCLOUD_DOMAIN=<nextcloud.example.com>
+   NEXTCLOUD_DOMAIN=nextcloud.example.com
    ```
    It must match the `server_name` in `proxy/nextcloud.conf`; coolwsd uses it
    as the allowed WOPI origin (`domain`). No additional env var is needed for
@@ -1388,8 +1389,8 @@ sudo systemctl enable --now ssh-tunnel
 
 3. Verify the tunnel from the jumphost side:
 ```bash
-ssh -o BatchMode=yes -p 2222 jumphost@<ssh.example.com> true
-nc -zv <ssh.example.com> <JUMP_PORT>          # listener must exist
+ssh -o BatchMode=yes -p 2222 jumphost@'<ssh.example.com>' true
+nc -zv '<ssh.example.com>' '<JUMP_PORT>'          # listener must exist
 ```
 
 ### Tunnel Liveness
@@ -1419,7 +1420,7 @@ owner rollout step.
 Access the backup server through the jumphost's published tunnel port (the
 `ssh-hook` account lives on the backup server, not on the jumphost):
 ```bash
-ssh -p <JUMP_PORT> ssh-hook@<ssh.example.com>
+ssh -p '<JUMP_PORT>' ssh-hook@'<ssh.example.com>'
 ```
 
 
@@ -1446,10 +1447,10 @@ ssh -p <JUMP_PORT> ssh-hook@<ssh.example.com>
 2. Connection testing:
 ```bash
 # Test SSH connection to the jumphost
-ssh -p 2222 jumphost@<ssh.example.com>
+ssh -p 2222 jumphost@'<ssh.example.com>'
 
 # Test tunnel port (only open while the backup-server tunnel is connected)
-nc -zv <ssh.example.com> <JUMP_PORT>
+nc -zv '<ssh.example.com>' '<JUMP_PORT>'
 ```
 
 ## Monitoring
@@ -1495,11 +1496,11 @@ cp iptables-multiport-docker.conf ${MONITORING_DATA_DIR}/fail2ban/action.d/
    GF_SMTP_ENABLED=true
    GF_SMTP_HOST=smtp.example.com:587
    GF_SMTP_USER=alerts@example.com
-   GF_SMTP_PASSWORD=<smtp-password>
+   GF_SMTP_PASSWORD="<smtp-password>"
    GF_SMTP_FROM_ADDRESS=alerts@example.com
    GF_SMTP_FROM_NAME=Infrastructure Alerts
    GF_SERVER_ROOT_URL=https://grafana.example.com
-   ALERT_EMAIL_TO=<recipient@example.com>
+   ALERT_EMAIL_TO="<recipient@example.com>"
    ```
    `GF_SMTP_*` configures Grafana's SMTP transport; `ALERT_EMAIL_TO` is the
    recipient of the provisioned e-mail contact point (`email-alerts`).
