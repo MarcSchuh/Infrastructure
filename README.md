@@ -1430,20 +1430,28 @@ proxy adds basic auth; the `loki` service is attached to `proxy_network`
 Setup (on the server):
 
 1. Create the htpasswd entry **before** activating the 443 block of
-   `proxy/grafana.conf` — nginx refuses to load the config while the file
-   referenced by `auth_basic_user_file` is missing:
+   `proxy/grafana.conf`. `nginx -t` does *not* validate
+   `auth_basic_user_file`: the nginx *worker* opens the file at request
+   time — a missing file answers 403 on auth requests, an unreadable
+   file 500, while the proxy keeps starting cleanly. The worker runs as
+   UID 101 (`user nginx;` in the official image), so the file must be
+   owned by that UID — `chmod 600` alone would 500 every authenticated
+   request:
 ```bash
-PW=*** rand -base64 24)"
+PW="$(openssl rand -base64 24)"
 printf 'agent-ro:%s\n' "$(openssl passwd -apr1 "$PW")" \
   > ${NGINX_DATA_DIR}/config/services-config/loki-readonly.htpasswd
-chmod 600 ${NGINX_DATA_DIR}/config/services-config/loki-readonly.htpasswd
+sudo chown 101:101 ${NGINX_DATA_DIR}/config/services-config/loki-readonly.htpasswd
+sudo chmod 600 ${NGINX_DATA_DIR}/config/services-config/loki-readonly.htpasswd
 # Store $PW in your password manager now; the plaintext is shown only here.
 ```
 
 2. Activate the Grafana 443 server block (including the `loki-readonly`
-   locations, see *SSL Configuration*), then test and reload:
+   locations, see *SSL Configuration*), then test and reload (reload, not
+   restart — no dropped requests, same pattern as the certbot renewal):
 ```bash
-docker exec nginx_reverse_proxy nginx -t && docker restart nginx_reverse_proxy
+docker exec nginx_reverse_proxy nginx -t && \
+  docker exec nginx_reverse_proxy nginx -s reload
 ```
 
 3. Verify the security matrix:
