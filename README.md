@@ -1309,10 +1309,14 @@ cp iptables-multiport-docker.conf ${MONITORING_DATA_DIR}/fail2ban/action.d/
    GF_SMTP_PASSWORD=<smtp-password>
    GF_SMTP_FROM_ADDRESS=alerts@example.com
    GF_SMTP_FROM_NAME=Infrastructure Alerts
+   GF_SERVER_ROOT_URL=https://grafana.example.com
    ALERT_EMAIL_TO=<recipient@example.com>
    ```
    `GF_SMTP_*` configures Grafana's SMTP transport; `ALERT_EMAIL_TO` is the
    recipient of the provisioned e-mail contact point (`email-alerts`).
+   `GF_SERVER_ROOT_URL` is the public URL used for links inside alert
+   notifications ("View alert"); point it at the reverse-proxy vhost (see
+   `proxy/grafana.conf`) once that is activated.
 
 4. Verify the `loki` plugin is installed and enabled (`docker plugin ls`),
    then start the stack:
