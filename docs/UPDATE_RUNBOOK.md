@@ -1,7 +1,7 @@
 # Update Runbook
 
-Operational notes for certificate renewal, pre-update database backups and
-monitoring in this repository.
+Operational notes for certificate renewal, pre-update database backups,
+MariaDB series changes and monitoring in this repository.
 
 ## Pre-Update Database Backups
 
@@ -19,6 +19,54 @@ previous verified dump stays the newest; Watchtower is not hooked or modified.
 Recovery steps per stack (previous image/MariaDB pin in `.env`, restore into
 the pinned series) are documented in the README section "Database Backups and
 Recovery".
+
+## After a MariaDB major-series change
+
+When a stack's `MARIADB_VERSION` major series changes (for example `11.7` to
+`13.1`), the new server binary starts against `mysql` system tables that keep
+the previous series' schema until `mariadb-upgrade` has run. The server works,
+but tooling that reads system tables fails - live incident (2026-12-20): the
+hourly backup's `mariadb-dump` aborted with
+
+    mariadb-dump: Couldn't execute 'SHOW PACKAGE STATUS WHERE Db = 'wordpress'':
+    Column count of mysql.proc is wrong. Expected 22, found 21.
+    Created with MariaDB 110702, now running 130102.
+    Please use mariadb-upgrade to fix this error (1558)
+
+because `SHOW PACKAGE STATUS` (part of the `--routines` dump) reads
+`mysql.proc`. The WordPress dump of the run failed while the Nextcloud dump
+(series unchanged) verified normally.
+
+Run once while the bumped series is up - same protected-credentials pattern
+as the backup and restore scripts (credentials never appear in argv):
+
+```bash
+docker exec -i wordpress_db sh <<'EOF'
+umask 077
+set -C
+case "$MYSQL_ROOT_PASSWORD" in *\"*|*\\*)
+  echo "ERROR: ROOT_PASSWORD must not contain a double quote or backslash" >&2
+  exit 78
+esac
+printf '[client]\nuser=root\npassword="%s"\n' "$MYSQL_ROOT_PASSWORD" > /var/tmp/upgrade.cnf
+mariadb-upgrade --defaults-extra-file=/var/tmp/upgrade.cnf
+rc=$?
+rm -f /var/tmp/upgrade.cnf
+exit $rc
+EOF
+```
+
+(`wordpress_db` here - substitute the stack's DB container, e.g. `nextcloud_db`.)
+
+Notes:
+
+- MariaDB supports in-place upgrades one major series at a time - do not skip
+  a series when bumping the pin (major-upgrade policy discussion: #79).
+- The official `mariadb` image can run `mariadb-upgrade` automatically on
+  container start when `MARIADB_AUTO_UPGRADE=1` is set (opt-in; it also keeps
+  a backup of the system database unless `MARIADB_DISABLE_UPGRADE_BACKUP=1`).
+- After the upgrade the next backup run produces a verified dump again;
+  verify with `sudo systemctl start backup-databases.service`.
 
 ## Certificate Renewal
 
