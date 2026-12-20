@@ -153,8 +153,14 @@ def test_grafana_smtp_placeholders_are_wired_but_not_real_secrets():
         assert var in env, f"Grafana environment missing {var}"
         assert re.search(rf"^{var}=", env_text, re.M), f"env.example missing {var}"
     # Placeholder only: no real credential values and SMTP opt-in is off by default.
-    assert re.search(r"^GF_SMTP_ENABLED=false$", env_text, re.M)
-    assert "smtp.example.com" in env_text
+    env_values = {}
+    for line in env_text.splitlines():
+        stripped = line.strip()
+        if stripped and not stripped.startswith("#") and "=" in stripped:
+            key, value = stripped.split("=", 1)
+            env_values[key.strip()] = value.strip()
+    assert env_values["GF_SMTP_ENABLED"] == "false"
+    assert env_values["GF_SMTP_HOST"] == "smtp.example.com:587"
 
 
 def test_grafana_provisioning_files_and_alert_rules():
