@@ -1,6 +1,6 @@
 services:
   watchtower:
-    image: nickfedor/watchtower:latest
+    image: nickfedor/watchtower:${WATCHTOWER_VERSION:-latest}@sha256:9d46211c4dcdb089b8a7e5245feb4be86e5c7c8ea099c13366cbd73db46106b6
     #image: containrrr/watchtower:${WATCHTOWER_VERSION:-latest}
     container_name: ${WATCHTOWER_CONTAINER_NAME:-watchtower}
     restart: ${RESTART_POLICY:-unless-stopped}

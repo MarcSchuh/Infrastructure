@@ -1,7 +1,7 @@
 services:
   # Prometheus for metrics collection
   prometheus:
-    image: prom/prometheus:${PROMETHEUS_VERSION:-latest}
+    image: prom/prometheus:${PROMETHEUS_VERSION:-latest}@sha256:a6f2ddb4d32d78318cb4b13444db5bc15121785be19b74599ae1067a9a20761c
     container_name: ${PROMETHEUS_CONTAINER_NAME:-monitoring_prometheus}
     restart: ${RESTART_POLICY:-unless-stopped}
     user: "65534:65534"
@@ -35,7 +35,7 @@ services:
 
   # Node Exporter for host metrics
   node_exporter:
-    image: prom/node-exporter:${NODE_EXPORTER_VERSION:-latest}
+    image: prom/node-exporter:${NODE_EXPORTER_VERSION:-latest}@sha256:7296504d4ada44b7d7ab4431e27e9f9900d8488f8d55842f4b12ae2704e16dfe
     container_name: ${NODE_EXPORTER_CONTAINER_NAME:-monitoring_node_exporter}
     restart: ${RESTART_POLICY:-unless-stopped}
     volumes:
@@ -84,7 +84,7 @@ services:
 
   # cAdvisor for container metrics
   cadvisor:
-    image: gcr.io/cadvisor/cadvisor:${CADVISOR_VERSION:-latest}
+    image: gcr.io/cadvisor/cadvisor:${CADVISOR_VERSION:-latest}@sha256:3de2bd5203120b866d74a9b283b2ffb8ec382fbf9dc321814700c6ea6f44ec57
     container_name: ${CADVISOR_CONTAINER_NAME:-monitoring_cadvisor}
     restart: ${RESTART_POLICY:-unless-stopped}
     volumes:
@@ -130,7 +130,7 @@ services:
 
   # Grafana for visualization
   grafana:
-    image: grafana/grafana:${GRAFANA_VERSION:-latest}
+    image: grafana/grafana:${GRAFANA_VERSION:-latest}@sha256:0dcf4655bb133fe9f477dadc16c89b28d3da234b4598221ea693c391ac0d68b2
     container_name: ${GRAFANA_CONTAINER_NAME:-monitoring_grafana}
     restart: ${RESTART_POLICY:-unless-stopped}
     user: "1000:1000"
@@ -178,7 +178,7 @@ services:
 
   # Loki for log aggregation
   loki:
-    image: grafana/loki:${LOKI_VERSION:-latest}
+    image: grafana/loki:${LOKI_VERSION:-latest}@sha256:4c86f2ad5003304c8da84d29da2279b04eb999d716f8089c88e4fa4a44b0781e
     container_name: ${LOKI_CONTAINER_NAME:-monitoring_loki}
     restart: ${RESTART_POLICY:-unless-stopped}
     user: "10001:10001"
@@ -215,7 +215,7 @@ services:
 
   # Promtail for log collection
   promtail:
-    image: grafana/promtail:${PROMTAIL_VERSION:-latest}
+    image: grafana/promtail:${PROMTAIL_VERSION:-latest}@sha256:6cfa64ec432b24a912d640e2edb940eeae2666f61861a66c121d763dd7241381
     container_name: ${PROMTAIL_CONTAINER_NAME:-monitoring_promtail}
     restart: ${RESTART_POLICY:-unless-stopped}
     volumes:
@@ -238,7 +238,7 @@ services:
         max-file: "3"
 
   nginx_exporter:
-    image: nginx/nginx-prometheus-exporter:${NGINX_EXPORTER_VERSION:-latest}
+    image: nginx/nginx-prometheus-exporter:${NGINX_EXPORTER_VERSION:-latest}@sha256:a29a3292b9b539cdc21fae4d7d143fa337341e5891fd619c328086850b85cfbc
     container_name: ${NGINX_EXPORTER_CONTAINER_NAME:-monitoring_nginx_exporter}
     restart: ${RESTART_POLICY:-unless-stopped}
     command:
@@ -257,7 +257,7 @@ services:
         loki-tenant-id: "monitoring"
 
   fail2ban:
-    image: crazymax/fail2ban:latest
+    image: crazymax/fail2ban:latest@sha256:34a1e5cc4ac7bb2527b806bcf1c3aa7f747db51930540f648521ba927a58c0bc
     container_name: ${FAIL2BAN_CONTAINER_NAME:-monitoring_fail2ban}
     restart: ${RESTART_POLICY:-unless-stopped}
     cap_add:

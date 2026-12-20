@@ -1,7 +1,7 @@
 services:
 
   boinc:
-    image: boinc/client:${BOINC_VERSION:-latest}
+    image: boinc/client:${BOINC_VERSION:-latest}@sha256:a9629c767fcaab695401a2a4a6a34befe087f6cc59a41c51539531eff645e6e2
     container_name: ${BOINC_CONTAINER_NAME:-boinc}
     restart: ${RESTART_POLICY:-unless-stopped}
     env_file:
