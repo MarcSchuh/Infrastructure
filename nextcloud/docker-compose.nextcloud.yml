@@ -152,7 +152,7 @@ services:
 
 
   nextcloud_redis:
-    image: redis:${REDIS_VERSION:-alpine}
+    image: redis:${REDIS_VERSION:-8.2-alpine}
     container_name: ${NEXTCLOUD_REDIS_CONTAINER_NAME:-nextcloud_redis}
     restart: ${RESTART_POLICY:-unless-stopped}
     env_file:
