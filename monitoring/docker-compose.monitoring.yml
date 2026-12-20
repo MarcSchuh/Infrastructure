@@ -138,6 +138,10 @@ services:
       - GF_SECURITY_ADMIN_USER=${GRAFANA_ADMIN_USER:-admin}
       - GF_SECURITY_ADMIN_PASSWORD=${GRAFANA_ADMIN_PASSWORD:-admin}
       - GF_USERS_ALLOW_SIGN_UP=false
+      # Public URL for links in alert notifications ("View alert"). Set the
+      # real value (e.g. https://grafana.example.com) in the gitignored
+      # monitoring/.env once the reverse-proxy vhost is active.
+      - GF_SERVER_ROOT_URL=${GF_SERVER_ROOT_URL:-http://localhost:3000}
       - GF_LOG_MODE=file
       - GF_LOG_LEVEL=info
       # Alert delivery (issue #82): real SMTP credentials belong only in
