@@ -107,3 +107,50 @@ tmpfs. This removes Docker API access (see
 cgroup metrics, and Docker container names/labels are no longer present in
 cAdvisor metrics. The Docker socket is equivalent to host root, so this is
 intentional.
+
+### Centralized logging and detection (issue #82)
+
+Container logs now persist independently of the container lifecycle (json-file
+logs disappear on every Watchtower recreate). The path is:
+
+1. Each stack compose uses the Docker `loki` logging driver
+   (`loki-url: http://localhost:3100/loki/api/v1/push`, labels
+   `container_name={{.Name}},service=<stack>`, tenant `<stack>`).
+2. Loki is published on `127.0.0.1:3100` only (documented as a `loopback`
+   entry in `docs/port-matrix.yml`). The driver runs in the host dockerd
+   context, so container DNS names are not resolvable - keep the URL on
+   `localhost`.
+3. Loki retains logs for 30 days (`retention_period: 720h`) via the compactor
+   with a persistent `/loki/compactor` volume.
+4. Grafana loads provisioned datasources and alert rules from
+   `monitoring/grafana/provisioning/` copied into
+   `${MONITORING_DATA_DIR}/grafana/provisioning/`. Alert e-mail delivery is
+   configured with `GF_SMTP_*` and `ALERT_EMAIL_TO` in `monitoring/.env`
+   (placeholders in `monitoring/env.example`, real credentials only in the
+   gitignored `.env`).
+
+Prerequisite and rollout order: start the monitoring stack first, install the
+host plugin `docker plugin install grafana/loki-docker-driver:latest --alias
+loki --grant-all-permissions`, verify `docker plugin ls` shows it ENABLED and
+ACTIVE, and only then recreate the other stacks. Without the plugin every
+`up` fails with `logger: no log driver named 'loki'`. See README
+"Required Docker Plugins", "Monitoring -> Centralized container logging" and
+"Detection and alerting" for the full setup and live verification steps.
+
+Provisioned alerts (Grafana unified alerting -> e-mail contact point
+`email-alerts`):
+
+- **fail2ban ban spike**: >5 `Ban` lines per hour from the fail2ban logs in
+  Loki (`service=~"monitoring|nextcloud"`).
+- **Container restart or disappearance outside the Watchtower window**:
+  cAdvisor `container_start_time_seconds` / `container_last_seen` in
+  Prometheus; the HH:13:10 Watchtower window is excluded by a
+  minute-of-hour guard (minutes :13-:18 suppressed, covering the 300s
+  post-recreate window). It is timezone- and DST-independent; widen the
+  upper bound if Watchtower sessions drift later than :18.
+
+Verify delivery with a Grafana contact-point test notification and a safe
+trigger (restart a non-critical container outside the window / test fail2ban
+ban of a documentation IP). Host journald-based rules (sshd auth failures,
+failed systemd units) are a documented follow-up because no monitoring
+container has journald access.
