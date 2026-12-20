@@ -45,6 +45,33 @@ def test_office_vhost_exists_and_uses_repo_conventions():
     assert "/.well-known/acme-challenge/" in text
 
 
+def test_office_location_declares_its_own_headers_without_frame_options():
+    """The office location must not inherit X-Frame-Options SAMEORIGIN.
+
+    nginx add_header inheritance is all-or-nothing per level: by declaring
+    its own header set the location drops the server-level set from the
+    shared ssl-params.conf include. X-Frame-Options would block the
+    cross-origin Nextcloud iframe that is the core use case (coolwsd
+    authorizes framing via its CSP frame-ancestors instead); HSTS and
+    nosniff are repeated so the hardening baseline stays.
+    """
+    text = COLLABORA_CONF.read_text()
+    https_server = text.split("listen 443 ssl;", 1)[1]
+    assert "location / {" in https_server
+    location = https_server.split("location / {", 1)[1].split("\n  }", 1)[0]
+    add_headers = re.findall(r"^\s*add_header\s+([A-Za-z0-9-]+)", location, re.M)
+    assert add_headers, "office location must declare its own add_header set"
+    assert "X-Frame-Options" not in add_headers, (
+        "X-Frame-Options on the office vhost blocks the cross-origin Nextcloud iframe"
+    )
+    assert "Strict-Transport-Security" in add_headers, (
+        "HSTS must be repeated in the location's own header set"
+    )
+    assert "X-Content-Type-Options" in add_headers, (
+        "nosniff must be repeated in the location's own header set"
+    )
+
+
 def test_nginx_main_mentions_office_vhost_and_compose_contract():
     main = NGINX_MAIN.read_text()
     assert "services-config/collabora.conf" in main

@@ -957,20 +957,23 @@ port `9980` only inside `proxy_network` (no host port publication), with
    ./scripts/compose.sh nextcloud up -d
    ./scripts/compose.sh nextcloud ps   # collabora should be Up/healthy
    ```
-3. Copy the office vhost into the proxy config directory and enable it:
+3. Copy the office vhost into the proxy config directory and edit it - do NOT
+   enable the include yet (the HTTPS server references its certificate, so
+   enabling it before the certificate exists breaks every nginx config load
+   and would crash-loop the proxy on a container recreate):
    ```bash
    cp ./proxy/collabora.conf ${NGINX_DATA_DIR}/config/services-config/
    ```
    - Edit `${NGINX_DATA_DIR}/config/services-config/collabora.conf` and
      replace every `office.<your-domain>` with your office hostname (HTTP and
      HTTPS server blocks, certificate paths).
-   - In `${NGINX_DATA_DIR}/config/nginx.conf`, uncomment/add:
-     `include /etc/nginx/services-config/collabora.conf;`
    - The vhost proxies all Collabora paths to the dynamically resolved
      `collabora:9980` upstream over WebSocket-capable HTTP/1.1 with generous
      timeouts; TLS terminates at nginx (certificate for `office.<your-domain>`).
-4. Issue the certificate for the office hostname (same pattern as the other
-   vhosts, with the profile-guarded one-shot certbot helper):
+4. Issue the certificate for the office hostname first (same pattern as the
+   other vhosts, with the profile-guarded one-shot certbot helper; the webroot
+   challenge is served by the already-active default HTTP server, so the
+   office vhost does not need to be included yet):
    ```bash
    ./scripts/compose.sh proxy --profile certbot run --rm certbot certonly \
      --webroot -w /var/www/certbot-challenges \
@@ -978,7 +981,9 @@ port `9980` only inside `proxy_network` (no host port publication), with
      --email <your-email@example.com> \
      --agree-tos --no-eff-email
    ```
-   Validate and apply the proxy config:
+5. Only now enable the vhost and apply the config:
+   - In `${NGINX_DATA_DIR}/config/nginx.conf`, uncomment/add:
+     `include /etc/nginx/services-config/collabora.conf;`
    ```bash
    docker exec nginx_reverse_proxy nginx -t
    docker exec nginx_reverse_proxy nginx -s reload
