@@ -1,0 +1,16 @@
+apiVersion: 1
+
+# Delivery path for the detection alerts (issue #82). SMTP itself is
+# configured via GF_SMTP_* in monitoring/.env; the recipient comes from
+# ALERT_EMAIL_TO. Grafana expands $VARIABLES in provisioning files from its
+# process environment.
+contactPoints:
+  - orgId: 1
+    name: email-alerts
+    receivers:
+      - uid: email-alerts-default
+        type: email
+        disableResolveMessage: false
+        settings:
+          addresses: ${ALERT_EMAIL_TO}
+          singleEmail: false
