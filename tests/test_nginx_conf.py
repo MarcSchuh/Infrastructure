@@ -339,9 +339,27 @@ def test_proxy_pass_to_compose_service_uses_variable_and_resolver():
     assert not problems, "\n".join(problems)
 
 
-def test_ssl_params_resolver_stays_dedicated_to_ocsp():
-    """The resolver in ssl-params.conf serves OCSP stapling (public DNS);
-    Docker's 127.0.0.11 must not replace or shadow it."""
+def test_ssl_params_has_no_obsolete_ocsp_stapling_or_public_resolver():
+    """Let's Encrypt ended OCSP in 2025 (issue #75): obsolete stapling
+    directives and the now-unused public OCSP resolver must stay removed,
+    while Docker's embedded resolver must not leak into this shared file."""
     text = (PROXY_DIR / "ssl-params.conf").read_text()
-    assert "resolver 1.1.1.1 1.0.0.1 valid=300s;" in text
-    assert "127.0.0.11" not in text
+    active = active_text(text)
+    for obsolete in (
+        "ssl_stapling",
+        "ssl_stapling_verify",
+        "ssl_stapling_file",
+        "ssl_stapling_responder",
+        "ssl_trusted_certificate",
+    ):
+        assert obsolete not in active, f"{obsolete} must stay removed from ssl-params.conf"
+    assert "resolver " not in active, "OCSP resolver has no consumer left in ssl-params.conf"
+    assert "resolver_timeout " not in active
+    assert "127.0.0.11" not in active
+    # The rest of the TLS/security baseline stays intact.
+    for directive in (
+        "ssl_protocols TLSv1.2 TLSv1.3;",
+        "ssl_session_tickets off;",
+        "Strict-Transport-Security",
+    ):
+        assert directive in active, f"ssl-params.conf lost {directive!r}"
