@@ -1,0 +1,29 @@
+[Unit]
+Description=Verified hourly database dumps before the Watchtower update window
+Documentation=https://github.com/MarcSchuh/Infrastructure/blob/main/docs/UPDATE_RUNBOOK.md
+After=network-online.target docker.service
+Wants=network-online.target
+# Requisite (not Requires): if Docker was deliberately stopped (maintenance,
+# post-incident), the backup fails loudly instead of starting the daemon - and
+# with it every restart-policy container - on its own.
+Requisite=docker.service
+
+[Service]
+Type=oneshot
+# Adjust the path to match this repository's checkout location.
+ExecStart=/opt/Infrastructure/backup/backup-databases.sh
+# Optional overrides (defaults: <repo>/db_backup, 48 hours):
+# Environment=BACKUP_DIR=/var/backups/db_backup
+# Environment=RETENTION_HOURS=48
+# Allow the full dump+compress+verify of both databases, but time out well
+# before the next hourly slot so a hung run cannot hold the flock forever.
+TimeoutStartSec=50min
+# Hardening: keep ProtectHome unset - the repo/backup dir may live under /home.
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
