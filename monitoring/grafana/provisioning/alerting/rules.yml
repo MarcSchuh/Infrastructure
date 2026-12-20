@@ -83,10 +83,12 @@ groups:
           description: >-
             A container started less than 5 minutes ago, or has not been seen
             for more than 2 minutes, outside the expected Watchtower update
-            window (HH:13:10 local server time). Watchtower recreates
+            window (Watchtower runs hourly at HH:13:10). Watchtower recreates
             containers inside that window; anything else deserves a look.
-            The time-of-day guard assumes Europe/Berlin winter time (UTC+1):
-            hour() of (time() - 3600). Adjust the offset for DST.
+            The guard suppresses minute-of-hour :13-:18 (the update minute
+            plus the 300s post-recreate window) and is therefore timezone-
+            and DST-independent. If Watchtower sessions drift later than
+            :18 (long image pulls), widen the upper minute bound.
         data:
           - refId: A
             relativeTimeRange:
@@ -104,7 +106,7 @@ groups:
                   or
                   time() - container_last_seen{name!="",name!~"certbot.*"} > 120
                 )
-                and on() (hour(vector(time() - 3600)) != 13)
+                and on() ((minute(vector(time())) < 13) or (minute(vector(time())) > 18))
               instant: true
               range: false
               refId: A

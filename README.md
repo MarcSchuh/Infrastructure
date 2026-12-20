@@ -1372,8 +1372,9 @@ Provisioned rules:
    (Prometheus/cAdvisor): fires when a container started recently
    (`container_start_time_seconds`) or has not been seen for more than 2
    minutes (`container_last_seen`) outside the hourly Watchtower window
-   (HH:13:10). The time-of-day guard uses a fixed UTC+1 offset
-   (`Europe/Berlin` winter time); adjust the offset for DST.
+   (HH:13:10). The guard suppresses minute-of-hour :13-:18 (the update
+   minute plus the 300s post-recreate window), so it is timezone- and
+   DST-independent; widen the upper bound if sessions drift later than :18.
 
 Live verification / test notification:
 1. In Grafana go to *Alerting -> Contact points -> `email-alerts` -> Test*
