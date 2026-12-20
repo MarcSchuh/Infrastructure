@@ -196,6 +196,27 @@ def test_grafana_provisioning_files_and_alert_rules():
     )
     assert "13" in restart_expr, "expected Watchtower window (HH:13) exclusion"
 
+    stall_rule = rules["log-ingestion-stalled"]
+    # The one rule where NoData firing IS the point: an empty sum() means
+    # no container log lines arrived via the loki driver in 5 minutes.
+    assert stall_rule["noDataState"] == "Alert", (
+        "the stall rule must treat NoData as firing - no logs IS the alert"
+    )
+    stall_data = stall_rule["data"][0]
+    assert stall_data["datasourceUid"] == "loki"
+    stall_expr = str(stall_data["model"]["expr"])
+    assert "count_over_time" in stall_expr
+    assert '{service=~".+"}' in stall_expr, (
+        "the stall rule must cover all stacks, not a fixed service list"
+    )
+    stall_threshold = stall_rule["data"][1]
+    evaluators = [
+        condition["evaluator"] for condition in stall_threshold["model"]["conditions"]
+    ]
+    assert evaluators, "stall rule threshold condition missing"
+    assert evaluators[0]["type"] == "lt", "stall rule must alert BELOW a floor"
+    assert evaluators[0]["params"] == [100]
+
     contacts = yaml.safe_load(
         (PROVISIONING / "alerting" / "contact-points.yml").read_text()
     )

@@ -137,3 +137,67 @@ groups:
               expression: A
               refId: B
               type: threshold
+
+      - uid: log-ingestion-stalled
+        title: Log ingestion stalled
+        condition: B
+        # The one rule where NoData firing IS the point: an empty
+        # sum(count_over_time(...)) means the loki Docker driver delivered
+        # no container log lines in 5 minutes - plugin disabled, driver
+        # errors, or Loki not accepting pushes. This rule is the
+        # replacement safety net for the deliberately omitted compose
+        # healthchecks on loki/promtail: those images ship no shell or
+        # HTTP client since Loki 3.6.0 (grafana/loki#20149), so any
+        # in-container probe fails structurally and would show both
+        # services as permanently unhealthy.
+        noDataState: Alert
+        execErrState: Error
+        for: 5m
+        labels:
+          severity: warning
+          source: loki
+        annotations:
+          summary: No container logs ingested for 5 minutes
+          description: >-
+            Fewer than 100 container log lines arrived in Loki within 5
+            minutes across all stacks, or none at all. Check the loki
+            logging plugin (docker plugin ls, driver ENABLED), recent
+            driver errors (docker info | grep -i logging) and the
+            monitoring_loki container.
+        data:
+          - refId: A
+            relativeTimeRange:
+              from: 300
+              to: 0
+            datasourceUid: loki
+            model:
+              datasource:
+                type: loki
+                uid: loki
+              editorMode: code
+              expr: 'sum(count_over_time({service=~".+"}[5m]))'
+              queryType: instant
+              refId: A
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              conditions:
+                - evaluator:
+                    params:
+                      - 100
+                    type: lt
+                  operator:
+                    type: and
+                  query:
+                    params:
+                      - A
+                  reducer:
+                    type: last
+                    params: []
+                  type: query
+              datasource:
+                type: __expr__
+                uid: __expr__
+              expression: A
+              refId: B
+              type: threshold

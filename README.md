@@ -1350,6 +1350,20 @@ Retention: `monitoring/loki-config.yml` enables the compactor
 (**30 days**) and a persistent compactor working directory
 (`${MONITORING_DATA_DIR}/loki/compactor` mounted at `/loki/compactor`).
 
+**No healthchecks on loki/promtail (by design):** the official images ship
+neither a shell nor an HTTP client (removed with Loki 3.6.0,
+grafana/loki#20149), so any in-container Docker healthcheck fails
+structurally — both services showed as permanently `unhealthy` while
+actually working. `docker ps` therefore shows a plain `Up` for both.
+Actual health monitoring lives in the alerting pipeline instead: queries
+against a dead Loki trip the `execErrState: Error` (DatasourceError)
+handler of every provisioned rule, and the *log ingestion stalled* rule
+fires when no container log lines arrive within 5 minutes. Note that
+after a restart Loki answers `503 Ingester not ready: waiting for 15s
+after being ready` on `/ready` for ~40 seconds (longer on non-empty
+volumes) — that startup window is normal, not a defect; poll instead of
+assuming a fixed delay.
+
 Verify after rollout:
 ```bash
 curl -fsS http://127.0.0.1:3100/ready
@@ -1381,6 +1395,13 @@ Provisioned rules:
    (HH:13:10). The guard suppresses minute-of-hour :13-:18 (the update
    minute plus the 300s post-recreate window), so it is timezone- and
    DST-independent; widen the upper bound if sessions drift later than :18.
+3. **Log ingestion stalled** (Loki): fewer than 100 container log lines —
+   or no data at all — from the loki Docker driver across all stacks
+   within 5 minutes (`sum(count_over_time({service=~".+"}[5m]))`,
+   `noDataState: Alert`, the one rule where NoData firing is the point).
+   This rule is the replacement safety net for the deliberately omitted
+   compose healthchecks on loki/promtail (see *Centralized container
+   logging*).
 
 Live verification / test notification:
 1. In Grafana go to *Alerting -> Contact points -> `email-alerts` -> Test*
