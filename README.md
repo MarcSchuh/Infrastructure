@@ -1413,6 +1413,64 @@ docker exec ${FAIL2BAN_CONTAINER_NAME:-monitoring_fail2ban} fail2ban-client stat
 docker exec ${FAIL2BAN_CONTAINER_NAME:-monitoring_fail2ban} fail2ban-client status
 ```
 
+### Agent read-only log access (Loki)
+
+Sandboxed agents (Hermes, OpenCode — no shell on the server) can query
+Loki read-only through the Grafana vhost:
+`https://grafana.<your-domain>/loki-readonly/…` (issue #93).
+
+The proxy enforces read-only: nginx whitelists exactly the read endpoints
+(`query`, `query_range`, `labels`, `label/<name>/values`, `series`,
+`index/stats`, `format_query`) and answers `403` for everything else under
+the prefix — `/loki/api/v1/push`, the delete API and admin endpoints never
+reach Loki, even with valid credentials. Loki has no native auth, so the
+proxy adds basic auth; the `loki` service is attached to `proxy_network`
+(`docker-compose.monitoring.yml`) so nginx can resolve it via Docker DNS.
+
+Setup (on the server):
+
+1. Create the htpasswd entry **before** activating the 443 block of
+   `proxy/grafana.conf` — nginx refuses to load the config while the file
+   referenced by `auth_basic_user_file` is missing:
+```bash
+PW=*** rand -base64 24)"
+printf 'agent-ro:%s\n' "$(openssl passwd -apr1 "$PW")" \
+  > ${NGINX_DATA_DIR}/config/services-config/loki-readonly.htpasswd
+chmod 600 ${NGINX_DATA_DIR}/config/services-config/loki-readonly.htpasswd
+# Store $PW in your password manager now; the plaintext is shown only here.
+```
+
+2. Activate the Grafana 443 server block (including the `loki-readonly`
+   locations, see *SSL Configuration*), then test and reload:
+```bash
+docker exec nginx_reverse_proxy nginx -t && docker restart nginx_reverse_proxy
+```
+
+3. Verify the security matrix:
+```bash
+# Unauthenticated -> 401
+curl -s -o /dev/null -w '%{http_code}\n' \
+  https://grafana.<your-domain>/loki-readonly/api/v1/labels
+# Authenticated read -> 200
+curl -su "agent-ro:$PW" -o /dev/null -w '%{http_code}\n' \
+  https://grafana.<your-domain>/loki-readonly/api/v1/labels
+# Write endpoint -> 403 (blocked at the proxy, never reaches Loki)
+curl -su "agent-ro:$PW" -o /dev/null -w '%{http_code}\n' -X POST \
+  https://grafana.<your-domain>/loki-readonly/api/v1/push
+```
+
+Agent-side query example (LogQL over the plain HTTP API):
+```bash
+curl -su "agent-ro:$PW" -G \
+  https://grafana.<your-domain>/loki-readonly/api/v1/query_range \
+  --data-urlencode 'query={service="nextcloud"} |= "ERROR"' \
+  --data-urlencode 'limit=50'
+```
+
+Credential discipline: the password never goes into the repo, chat or
+container logs — only into the htpasswd file on the server and the agents'
+secret store.
+
 # BOINC Setup
 
 Optional stack for contributing idle CPU time to BOINC projects with the
