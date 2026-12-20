@@ -223,9 +223,10 @@ services:
       - monitoring_network
     # No healthcheck on purpose: the promtail image is based on busybox
     # without bash (and without wget), so the previous bash /dev/tcp probe
-    # could never start at all. Same rationale as the loki service above:
-    # container log shipping is monitored end-to-end by the
-    # "log ingestion stalled" alert rule instead.
+    # could never start at all. Accepted gap: the "log ingestion stalled"
+    # rule watches the loki Docker driver pipeline ({service=~".+"});
+    # promtail's host-log shipping is deliberately NOT covered until the
+    # Alloy migration (issue #34) - promtail is deprecated upstream anyway.
     logging:
       driver: "json-file"
       options:

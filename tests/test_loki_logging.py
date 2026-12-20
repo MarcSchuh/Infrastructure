@@ -199,7 +199,10 @@ def test_grafana_provisioning_files_and_alert_rules():
     stall_rule = rules["log-ingestion-stalled"]
     # The one rule where NoData firing IS the point: an empty sum() means
     # no container log lines arrived via the loki driver in 5 minutes.
-    assert stall_rule["noDataState"] == "Alert", (
+    # Grafana's NoDataState enum is Alerting|NoData|OK|KeepLast - anything
+    # else (e.g. "Alert") makes provisioning fail with
+    # "unknown NoData state option".
+    assert stall_rule["noDataState"] == "Alerting", (
         "the stall rule must treat NoData as firing - no logs IS the alert"
     )
     stall_data = stall_rule["data"][0]

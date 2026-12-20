@@ -1398,10 +1398,12 @@ Provisioned rules:
 3. **Log ingestion stalled** (Loki): fewer than 100 container log lines —
    or no data at all — from the loki Docker driver across all stacks
    within 5 minutes (`sum(count_over_time({service=~".+"}[5m]))`,
-   `noDataState: Alert`, the one rule where NoData firing is the point).
+   `noDataState: Alerting`, the one rule where NoData firing is the point).
    This rule is the replacement safety net for the deliberately omitted
    compose healthchecks on loki/promtail (see *Centralized container
-   logging*).
+   logging*). Known gap: it watches the Docker driver pipeline only —
+   promtail's host-log shipping is not covered until the Alloy
+   migration (issue #34).
 
 Live verification / test notification:
 1. In Grafana go to *Alerting -> Contact points -> `email-alerts` -> Test*
