@@ -12,6 +12,8 @@ from __future__ import annotations
 import re
 import subprocess
 
+import yaml
+
 from conftest import REPO_ROOT
 
 README = REPO_ROOT / "README.md"
@@ -153,3 +155,81 @@ def test_no_compose_command_passes_a_password_argument():
         for line in password_arg_lines(compose_file.read_text()):
             problems.append(f"{compose_file}: password in a command-line argument: {line.strip()!r}")
     assert not problems, "\n".join(problems)
+
+
+# Secret variable names must never be interpolated into a container process
+# command line (healthcheck/command/entrypoint): docker compose substitutes
+# ${...} before starting the process, so the real secret ends up in argv
+# (docker top, ps, /proc, docker inspect). Escaped $$VAR is a runtime shell
+# variable inside a script string, not compose interpolation, and is fine.
+SECRET_VAR_RE = re.compile(
+    r"(PASSWORD|PASSWD|SECRET|TOKEN|CREDENTIAL|API_?KEY|PRIVATE_?KEY)",
+    re.IGNORECASE,
+)
+COMPOSE_VAR_RE = re.compile(
+    r"\$\{(?P<braced>[A-Za-z_]\w*)[^}]*\}|\$(?P<bare>[A-Za-z_]\w*)"
+)
+
+
+def iter_process_argv_strings(service: dict):
+    """Yield (field_name, string) for every process command-line field."""
+    for field in ("command", "entrypoint"):
+        value = service.get(field)
+        if isinstance(value, str):
+            yield field, value
+        elif isinstance(value, list):
+            for index, item in enumerate(value):
+                if isinstance(item, str):
+                    yield f"{field}[{index}]", item
+    healthcheck = service.get("healthcheck")
+    if isinstance(healthcheck, dict):
+        test = healthcheck.get("test")
+        if isinstance(test, str):
+            yield "healthcheck.test", test
+        elif isinstance(test, list):
+            for index, item in enumerate(test):
+                if isinstance(item, str):
+                    yield f"healthcheck.test[{index}]", item
+
+
+def compose_interpolated_secret_names(text: str) -> list[str]:
+    # Remove compose's escaped dollar pairs first: $$REDIS_PASSWORD becomes a
+    # literal $REDIS_PASSWORD at container runtime, not a compose substitution.
+    scrubbed = text.replace("$$", "")
+    names = []
+    for match in COMPOSE_VAR_RE.finditer(scrubbed):
+        name = match.group("braced") or match.group("bare")
+        if SECRET_VAR_RE.search(name):
+            names.append(name)
+    return names
+
+
+def test_no_compose_secret_interpolation_in_process_argv():
+    """Layer A across ALL compose files (#47): a healthcheck, command or
+    entrypoint must never contain a compose-interpolated ${SECRET} argument."""
+    problems = []
+    for compose_file in compose_files():
+        doc = yaml.safe_load(compose_file.read_text()) or {}
+        for service_name, service in (doc.get("services") or {}).items():
+            for field, text in iter_process_argv_strings(service or {}):
+                for var in compose_interpolated_secret_names(text):
+                    problems.append(
+                        f"{compose_file}: service '{service_name}' {field} "
+                        f"interpolates secret ${{{var}}} into process argv"
+                    )
+    assert not problems, "\n".join(problems)
+
+
+def test_nextcloud_redis_password_is_not_in_argv():
+    doc = yaml.safe_load(
+        (REPO_ROOT / "nextcloud" / "docker-compose.nextcloud.yml").read_text()
+    )
+    service = doc["services"]["nextcloud_redis"]
+    command = service["command"]
+    text = " ".join(command) if isinstance(command, list) else str(command)
+    assert "--requirepass" not in text
+    assert "${REDIS_PASSWORD}" not in text
+    assert "$$REDIS_PASSWORD" in text
+    assert "umask 077" in text
+    assert "redis-server /tmp/redis.conf" in text
+    assert "gosu redis" in text
