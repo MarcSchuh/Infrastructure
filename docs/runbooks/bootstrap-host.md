@@ -105,7 +105,7 @@ deployed afterwards via their runbooks.
    ```
 
 7. **Install the Docker Loki logging-driver plugin before creating any
-   stack** (every compose stack uses `driver: loki`; without it `up` fails
+   stack** (most compose services use `driver: loki`; without it `up` fails
    with `no log driver named 'loki'`):
 
    ```bash
@@ -113,10 +113,10 @@ deployed afterwards via their runbooks.
      --alias loki --grant-all-permissions
    ```
 
-   Fresh-host ordering: start the monitoring stack first so Loki listens on
-   `127.0.0.1:3100` (see `monitoring/` and the Monitoring runbook/compose
-   setup), install/enable the plugin, and only then start or recreate the
-   other stacks. The plugin is a host prerequisite and is not a Compose
+   Fresh-host ordering: install/enable the plugin first, then start the
+   monitoring stack so Loki listens on `127.0.0.1:3100` (see `monitoring/`
+   and the Monitoring runbook/compose setup), and only then start or recreate
+   the other stacks. The plugin is a host prerequisite and is not a Compose
    image.
 
 8. **Set the Redis host sysctl prerequisite:**
