@@ -231,13 +231,24 @@ def test_nextcloud_redis_password_is_not_in_argv():
     assert "${REDIS_PASSWORD}" not in text
     assert "$$REDIS_PASSWORD" in text
     assert "umask 077" in text
-    assert "command -v gosu" in text, "must detect gosu (Debian redis images)"
-    assert "command -v su-exec" in text, (
-        "must detect su-exec (alpine redis images): the compose file pins"
-        " redis:${REDIS_VERSION:-alpine} and redis:alpine ships no gosu"
+    assert "command -v gosu" in text, "must detect gosu (redis 6.x/7.x images)"
+    assert "command -v su-exec" in text, "must detect su-exec (alpine redis images)"
+    assert "command -v setpriv" in text, (
+        "must detect setpriv: redis 8.x images (all variants) removed gosu"
+        " in favor of setpriv (live crash loop 2026-12-20: redis:alpine"
+        " floated to 8.2.x and shipped neither gosu nor su-exec)"
     )
     assert 'exec gosu redis redis-server "$$conf"' in text
+    assert 'exec setpriv --reuid redis --regid redis --clear-groups' in text, (
+        "setpriv flags must mirror the official redis 8.x entrypoint"
+        " (SETPRIV=\"--reuid redis --regid redis --clear-groups\")"
+    )
     assert 'exec su-exec redis redis-server "$$conf"' in text
+    assert '"$$(id -u)" != "0"' in text and 'exec redis-server "$$conf"' in text, (
+        "when the bootstrap already runs unprivileged (image/compose USER),"
+        " it must exec redis-server directly instead of attempting a"
+        " privileged drop"
+    )
     assert 'conf="$$(mktemp /tmp/redis-XXXXXX)"' in text, (
         "a fresh unique conf path per start prevents a leftover mode-600"
         " redis-owned conf from a previous crashed start blocking the"
