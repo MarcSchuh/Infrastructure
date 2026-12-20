@@ -44,10 +44,29 @@ The goal is to demonstrate Infrastructure as Code practices while providing a li
 - Open firewall ports (see Firewall Configuration)
 
 ### Required Docker Plugins
-- Loki logging plugin (required for container logging):
+
+Every stack ships an **active** logging block using the Docker `loki`
+logging driver (issue #82). The driver is not built into Docker - it is a
+host-side **plugin**. Install it **before** creating or recreating any
+stack; without it every `up` aborts with
+`logger: no log driver named 'loki'`:
+
 ```bash
 docker plugin install grafana/loki-docker-driver:latest --alias loki --grant-all-permissions
+docker plugin ls   # loki: ENABLED true, ACTIVE true
 ```
+
+Rollout order when enabling this from scratch or on an existing host:
+1. Start the monitoring stack so Loki listens on `127.0.0.1:3100` (see
+   *Monitoring* below).
+2. Install and enable the `loki` plugin (above).
+3. Only **then** recreate the other stacks (`./scripts/compose.sh <stack> up -d`).
+
+Why loopback and why the order: the logging driver runs in the host dockerd
+context, where container DNS names such as `monitoring_loki` do not resolve.
+Loki is therefore published on `127.0.0.1:3100` only (recorded as a
+`loopback` entry in `docs/port-matrix.yml`, never reachable from the WAN), and
+every compose logging block pushes to `http://localhost:3100/loki/api/v1/push`.
 
 ### Domain Configuration
 Ensure your domain's DNS settings are properly configured to point to your server's IP address.
@@ -1247,52 +1266,144 @@ nc -zv <ssh.example.com> <JUMP_PORT>
 ## Monitoring
 
 Stack components:
-- Loki: Log aggregation and storage
+- Loki: Log aggregation and storage (30 day retention)
 - Prometheus: Metrics collection and storage
-- Grafana: Visualization and dashboards
-- Promtail: Log shipping to Loki
+- Grafana: Visualization, dashboards and provisioned alert rules
+- Promtail: Legacy host log shipper (out of scope here, see issue #34)
 - fail2ban: Security monitoring
 
 ### Setup
 
+The monitoring stack must be started **before** installing the Loki Docker
+plugin and recreating the other stacks (see *Required Docker Plugins*), so
+that Loki is listening on `127.0.0.1:3100`.
+
 1. Create directories:
 ```bash
-mkdir -p ${MONITORING_DATA_DIR}/{prometheus/{config,data},grafana,grafana_logs,loki/{data,config},promtail/config,fail2ban/{jail.d,filter.d,action.d,db}}
+mkdir -p ${MONITORING_DATA_DIR}/{prometheus/{config,data},grafana/provisioning/{datasources,alerting},grafana_logs,loki/{data,config,compactor},promtail/config,fail2ban/{jail.d,filter.d,action.d,db}}
 chmod -R 755 ${MONITORING_DATA_DIR}
 chown -R 65534:65534 ${MONITORING_DATA_DIR}/prometheus/data
 chown -R 10001:10001 ${MONITORING_DATA_DIR}/loki
-chown -R 1000:1000 ${MONITORING_DATA_DIR}/grafana_logs
+chown -R 1000:1000 ${MONITORING_DATA_DIR}/grafana ${MONITORING_DATA_DIR}/grafana_logs
 ```
 
-2. Copy configs:
+2. Copy configs (from the `monitoring` directory):
 ```bash
 cp prometheus.yml ${MONITORING_DATA_DIR}/prometheus/config/
 cp loki-config.yml ${MONITORING_DATA_DIR}/loki/config/
 cp promtail-config.yml ${MONITORING_DATA_DIR}/promtail/config/
+cp -r grafana/provisioning/* ${MONITORING_DATA_DIR}/grafana/provisioning/
 cp grafana-jail.conf ${MONITORING_DATA_DIR}/fail2ban/jail.d/
 cp grafana-filter.conf ${MONITORING_DATA_DIR}/fail2ban/filter.d/
 cp iptables-multiport-docker.conf ${MONITORING_DATA_DIR}/fail2ban/action.d/
 ```
 
-3. Start services:
+3. Configure alert e-mail delivery in `monitoring/.env` (never commit real
+   credentials). The template contains safe placeholders:
+   ```bash
+   GF_SMTP_ENABLED=true
+   GF_SMTP_HOST=smtp.example.com:587
+   GF_SMTP_USER=alerts@example.com
+   GF_SMTP_PASSWORD=<smtp-password>
+   GF_SMTP_FROM_ADDRESS=alerts@example.com
+   GF_SMTP_FROM_NAME=Infrastructure Alerts
+   ALERT_EMAIL_TO=<recipient@example.com>
+   ```
+   `GF_SMTP_*` configures Grafana's SMTP transport; `ALERT_EMAIL_TO` is the
+   recipient of the provisioned e-mail contact point (`email-alerts`).
+
+4. Verify the `loki` plugin is installed and enabled (`docker plugin ls`),
+   then start the stack:
 ```bash
 ./scripts/compose.sh monitoring up -d
 ```
 
+### Centralized container logging (Loki)
+
+All stacks (jitsi, nextcloud, wordpress, proxy, jumphost, watchtower, boinc
+and monitoring) ship an **active** `logging:` block using the `loki` Docker
+logging driver. Every container log therefore lands in Loki with these labels:
+
+- `container_name` = Docker container name (`{{.Name}}`)
+- `service` = stack name (jitsi, nextcloud, wordpress, proxy, jumphost,
+  watchtower, boinc, monitoring) and matching `loki-tenant-id`
+- Loki tenant `loki-tenant-id` = stack name (one log stream partition per stack)
+
+Loki and Promtail themselves keep rotated `json-file` logs (`max-size`/
+`max-file`) on purpose: shipping Loki's own logs back into Loki would create
+a self-feeding log loop. Promtail's host-side config is left untouched
+(follow-up migration to Grafana Alloy is issue #34).
+
+Loki publishes `127.0.0.1:3100` only (loopback, declared in
+`docs/port-matrix.yml`, no UFW/DOCKER-USER rule). The driver runs on the host,
+so every compose file uses `http://localhost:3100/loki/api/v1/push`, never a
+container DNS name.
+
+Retention: `monitoring/loki-config.yml` enables the compactor
+(`retention_enabled: true`) with `limits_config.retention_period: 720h`
+(**30 days**) and a persistent compactor working directory
+(`${MONITORING_DATA_DIR}/loki/compactor` mounted at `/loki/compactor`).
+
+Verify after rollout:
+```bash
+curl -fsS http://127.0.0.1:3100/ready
+docker plugin ls
+# In Grafana Explore -> Loki: logs appear per stack,
+# e.g. {service="proxy"} or {service="nextcloud"}
+```
+
+### Detection and alerting
+
+Grafana provisioning lives in the repo under
+`monitoring/grafana/provisioning/` (copied to
+`${MONITORING_DATA_DIR}/grafana/provisioning/`, bind-mounted read-only at
+`/etc/grafana/provisioning`):
+
+- `datasources/datasources.yml`: Prometheus (`http://prometheus:9090`) and
+  Loki (`http://loki:3100`) datasources.
+- `alerting/rules.yml`, `contact-points.yml`, `notification-policies.yml`:
+  unified alerting rules delivered via the `email-alerts` contact point.
+
+Provisioned rules:
+1. **fail2ban ban spike** (Loki): more than 5 fail2ban `Ban` log lines in one
+   hour across the monitoring/nextcloud stacks
+   (`{service=~"monitoring|nextcloud"} |= " Ban "`).
+2. **Container restart or disappearance outside the Watchtower window**
+   (Prometheus/cAdvisor): fires when a container started recently
+   (`container_start_time_seconds`) or has not been seen for more than 2
+   minutes (`container_last_seen`) outside the hourly Watchtower window
+   (HH:13:10). The time-of-day guard uses a fixed UTC+1 offset
+   (`Europe/Berlin` winter time); adjust the offset for DST.
+
+Live verification / test notification:
+1. In Grafana go to *Alerting -> Contact points -> `email-alerts` -> Test*
+   and send a test notification (requires `GF_SMTP_ENABLED=true` and valid
+   SMTP credentials in `monitoring/.env`).
+2. Trigger each rule once in a safe way, e.g. restart a non-critical
+   container outside the Watchtower window (`docker restart boinc`) or test
+   fail2ban with a documentation IP; confirm the e-mail arrives and resolve
+   the alert.
+
+Follow-ups deliberately **not** hacked into containers (they need host
+journald, which the monitoring stack cannot read): jumphost/host sshd
+authentication failures and successes from untrusted IPs, and systemd units
+in failed state. Those are tracked as a journald-based detection follow-up.
+
 ### Usage
 
-1. Access Grafana: `http://grafana.mydomain.de`
-   - Default login: admin/passwort from the env file
-   - Add Prometheus data source: `http://prometheus:9090`
-   - Add Loki data source: `http://monitoring_loki:3100`
+1. Access Grafana through the reverse proxy (`grafana.<your-domain>`) or
+   locally on `http://127.0.0.1:3000`
+   - Default login: admin/password from the env file
+   - Datasources are provisioned automatically (Prometheus `http://prometheus:9090`,
+     Loki `http://loki:3100`)
 
 3. Security monitoring:
 ```bash
-# Check fail2ban status
-docker exec logging_fail2ban fail2ban-client status grafana
+# Check fail2ban status (monitoring stack fail2ban container)
+docker exec ${FAIL2BAN_CONTAINER_NAME:-monitoring_fail2ban} fail2ban-client status grafana
 
 # View banned IPs
-docker exec logging_fail2ban fail2ban-client status
+docker exec ${FAIL2BAN_CONTAINER_NAME:-monitoring_fail2ban} fail2ban-client status
 ```
 
 # BOINC Setup
