@@ -1,0 +1,134 @@
+apiVersion: 1
+
+# Independent Watchtower liveness watchdog (issue #67), provisioned into
+# Grafana unified alerting. It builds on the Grafana provisioning path and
+# e-mail contact point `email-alerts` added by issue #82. Neither query calls
+# Watchtower: if Watchtower's own self-update breaks, Grafana still evaluates
+# these rules and sends mail through its own SMTP transport.
+groups:
+  - orgId: 1
+    name: watchtower-watchdog
+    folder: Infrastructure
+    interval: 1m
+    rules:
+      - uid: watchtower-no-successful-run
+        title: Watchtower has not completed an update run
+        condition: B
+        noDataState: Alerting
+        execErrState: Error
+        for: 5m
+        labels:
+          severity: critical
+          source: loki
+        annotations:
+          summary: No successful Watchtower session in the last 2 hours
+          description: >-
+            Watchtower runs hourly at HH:13:10 (six-field schedule
+            `10 13 * * * *`). No completion line ("Update session completed"
+            for the nickfedor fork, "Session done" for the legacy v1
+            Watchtower) was logged in Loki during the last 2 hours, i.e. one
+            expected run plus roughly one hour of tolerance. Watchtower may be
+            stopped, crash-looping, or unable to complete a session. This
+            alert is evaluated by Grafana and delivered via `email-alerts`,
+            independent of Watchtower's own notification path.
+        data:
+          - refId: A
+            relativeTimeRange:
+              from: 7200
+              to: 0
+            datasourceUid: loki
+            model:
+              datasource:
+                type: loki
+                uid: loki
+              editorMode: code
+              expr: >-
+                sum(count_over_time({service="watchtower"} |~ "Update session completed|Session done" [2h]))
+              queryType: instant
+              refId: A
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              conditions:
+                - evaluator:
+                    params:
+                      - 1
+                    type: lt
+                  operator:
+                    type: and
+                  query:
+                    params:
+                      - A
+                  reducer:
+                    type: last
+                    params: []
+                  type: query
+              datasource:
+                type: __expr__
+                uid: __expr__
+              expression: A
+              refId: B
+              type: threshold
+
+      - uid: watchtower-container-missing
+        title: Watchtower container not seen
+        condition: B
+        # OK on no data: when cAdvisor has no Docker API access (the repo masks
+        # /run to protect the socket), its raw cgroup metrics carry no Docker
+        # container names, so this label selector has no series. The Loki rule
+        # above is the primary detector; this Prometheus rule adds a second
+        # signal in deployments where the `name` label is available.
+        noDataState: OK
+        execErrState: Error
+        for: 5m
+        labels:
+          severity: warning
+          source: prometheus
+        annotations:
+          summary: Watchtower container has not been seen for more than 90 minutes
+          description: >-
+            Prometheus/cAdvisor last observed `container_last_seen{name="watchtower"}`
+            more than 90 minutes ago (hourly update interval plus 30 minutes
+            tolerance). Verify `docker ps -a --filter name=watchtower`, the
+            container logs, and whether cAdvisor still emits the series. The
+            matching Loki rule detects a container that is still running but
+            no longer completes update sessions.
+        data:
+          - refId: A
+            relativeTimeRange:
+              from: 600
+              to: 0
+            datasourceUid: prometheus
+            model:
+              datasource:
+                type: prometheus
+                uid: prometheus
+              editorMode: code
+              expr: >-
+                time() - max(container_last_seen{name="watchtower"})
+              instant: true
+              range: false
+              refId: A
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              conditions:
+                - evaluator:
+                    params:
+                      - 5400
+                    type: gt
+                  operator:
+                    type: and
+                  query:
+                    params:
+                      - A
+                  reducer:
+                    type: last
+                    params: []
+                  type: query
+              datasource:
+                type: __expr__
+                uid: __expr__
+              expression: A
+              refId: B
+              type: threshold

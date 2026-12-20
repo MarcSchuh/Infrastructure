@@ -1044,6 +1044,7 @@ Watchtower automatically updates your Docker containers when new versions are av
 - Rolling restarts to minimize downtime
 - Automatic cleanup of old images
 - Email notifications when a run updated or failed containers
+- Self-updating Watchtower with an independent Grafana liveness watchdog
 - Logging integration with Loki
 - Docker API access restricted to the endpoints Watchtower needs through a socket proxy
 
@@ -1069,6 +1070,67 @@ Watchtower automatically updates your Docker containers when new versions are av
    - `WATCHTOWER_NOTIFICATION_REPORT_SKIP_UNCHANGED`: suppress the session report for runs in which no container needs a notification, so no-op runs stay silent and mail arrives only when a run updated or failed containers
    - `WATCHTOWER_NOTIFICATIONS_DELAY`: seconds between notifications when multiple containers are updated at once
    - `WATCHTOWER_NO_STARTUP_MESSAGE`: suppress the "started" message sent on every container start, so mail arrives only for updated/failed runs; unset it temporarily to use the startup mail as a delivery-path smoke test
+
+### Watchtower's own update policy
+
+**Decision: Watchtower updates itself.** The `watchtower` service intentionally
+has no `com.centurylinklabs.watchtower.enable=false` label. It is updated in
+the same hourly HH:13:10 window as the other containers.
+
+Why:
+- The updater is security-relevant infrastructure too; keeping it
+  self-updating gives it the same fast security-fix path as nginx et al.
+- Pinning it would move yet another image to a manual update routine and let
+  the updater itself drift behind upstream fixes.
+- A self-update briefly recreates the Watchtower container, but does not
+  touch the socket proxy, so no other container is left without API access.
+
+Trade-off: if a self-update breaks Watchtower itself, *all* update automation
+stops and Watchtower's own failure notifications (the `WATCHTOWER_NOTIFICATION_*`
+shoutrrr/SMTP path) stop with it. The socket proxy remains deliberately
+excluded from updates (`com.centurylinklabs.watchtower.enable=false`) because
+the non-rolling update flow stops stale containers first, which would cut
+Watchtower's own API connection; update the proxy manually via
+`./scripts/compose.sh watchtower pull && ./scripts/compose.sh watchtower up -d`.
+The silent self-update failure mode is covered by the separate watchdog below.
+
+### Liveness watchdog (independent of Watchtower)
+
+Grafana evaluates provisioned alert rules that never call Watchtower and
+deliver mail through its own `GF_SMTP_*` transport, so a broken self-update
+cannot silence the alert. The rules live in
+`monitoring/grafana/provisioning/alerting/watchtower-watchdog.yml` and use the
+provisioning and `email-alerts` contact point from issue #82:
+
+1. **`watchtower-no-successful-run`** (Loki): fires when no Watchtower session
+   completion line (`Update session completed` for the `nickfedor/watchtower`
+   fork, `Session done` for legacy v1) appears in the last **2 hours** (the
+   hourly HH:13:10 window plus about one hour tolerance). A running-but-silent
+   Watchtower (crash loop, failed self-update, broken socket-proxy access)
+   therefore pages instead of failing silently.
+2. **`watchtower-container-missing`** (Prometheus/cAdvisor): fires when
+   `container_last_seen{name="watchtower"}` is older than **90 minutes**
+   (hourly interval plus 30 minutes tolerance). It is a secondary signal:
+   when cAdvisor has no Docker API access and emits raw cgroup metrics without
+   Docker names (the repo masks `/run`), the series is absent and this rule
+   stays silent (`noDataState: OK`); the Loki rule above remains the primary
+   detector in that case.
+
+The watchdog is delivered as part of the monitoring stack; deploy/prerequisites
+(the Loki logging driver, provisioned datasources/contact point and SMTP
+credentials) are documented in *Monitoring*. After copying the provisioning
+files, `./scripts/compose.sh monitoring up -d` (or a Grafana restart) loads the
+rules. Verify in Grafana under *Alerting -> Alert rules* (folder
+`Infrastructure`) and check the queries in Explore:
+`sum(count_over_time({service="watchtower"} |~ "Update session completed|Session done" [2h]))`
+must be `>= 1` after the next hourly run, and
+`time() - max(container_last_seen{name="watchtower"})` must be small. If your
+cAdvisor deployment does not expose Docker container names because `/run` is
+masked (see `docs/UPDATE_RUNBOOK.md`), the Prometheus rule has no series and
+stays silent; the Loki rule still detects missed runs. For an end-to-end check, use the Grafana
+contact-point test notification and, if a live trigger is acceptable, stop
+`watchtower` briefly outside the update window and confirm the alert mail
+arrives before starting it again.
 
 ## Deployment
 
