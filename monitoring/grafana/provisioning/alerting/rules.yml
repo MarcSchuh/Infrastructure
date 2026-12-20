@@ -19,7 +19,11 @@ groups:
       - uid: fail2ban-ban-spike
         title: fail2ban ban spike
         condition: B
-        noDataState: NoData
+        # 0 bans = empty LogQL result = the healthy normal case: OK keeps
+        # the rule quiet instead of firing Grafana's DatasourceNoData
+        # instance (the default for NoData). A broken Loki pipeline is
+        # still caught by execErrState below (DatasourceError).
+        noDataState: OK
         execErrState: Error
         for: 0m
         labels:
