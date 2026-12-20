@@ -1,10 +1,13 @@
 # Authoritative external port matrix (issue #26). Every port reachable from
 # outside the host is listed with protocol, bind addresses, purpose, owner and
-# enforcing layer: enforcement: ufw (host-local service, INPUT) or
+# enforcing layer: enforcement: ufw (host-local service, INPUT),
 # enforcement: docker-user (Docker-published port, DOCKER-USER policy in
-# firewall/docker-firewall.sh, IPv4+IPv6). tests/test_port_policy.py keeps
-# this file, the compose ports, the firewall allowlist and the README UFW
-# section in sync. Internal-only services are never published (internal_only).
+# firewall/docker-firewall.sh, IPv4+IPv6) or enforcement: loopback (published
+# on 127.0.0.1 only, never reachable from the WAN and deliberately not part
+# of the UFW/DOCKER-USER allowlists). tests/test_port_policy.py keeps this
+# file, the compose ports, the firewall allowlist and the README UFW section
+# in sync. Internal-only services are never published on a WAN address
+# (internal_only).
 version: 1
 
 ports:
@@ -72,6 +75,21 @@ ports:
     container_port: 2223
     status: approved
 
+  # Loopback-only publication (issue #82): the Docker loki logging driver
+  # runs in the host dockerd context, where the container DNS name
+  # monitoring_loki does not resolve. Loki is therefore bound to 127.0.0.1
+  # only. This is NOT WAN exposure: no UFW rule and no DOCKER-USER allowlist
+  # entry, and the compose publication must stay an explicit loopback bind.
+  - port: 3100
+    protocol: tcp
+    bind: ["127.0.0.1"]
+    purpose: "Loki push/query API for the host-side Docker loki logging driver (loopback only)"
+    owner: "monitoring/loki"
+    enforcement: loopback
+    stack: monitoring
+    container_port: 3100
+    status: approved
+
   # Planned: not published by any compose file yet, not in the firewall
   # allowlist. Add it to the compose stack and the firewall allowlist in the
   # same change when Forgejo is introduced.
@@ -99,7 +117,7 @@ internal_only:
     note: "Reached through the nginx reverse proxy over nextcloud_network"
   - service: monitoring/*
     ports: ["9090/tcp", "3000/tcp", "3100/tcp", "9100/tcp", "8080/tcp"]
-    note: "Grafana/Prometheus/Loki on monitoring_network (not published)"
+    note: "Grafana/Prometheus/Loki on monitoring_network; only Loki's 3100/tcp is published on 127.0.0.1 (loopback entry above), never on a WAN address"
   - service: wordpress/*
     ports: ["80/tcp", "3306/tcp"]
     note: "Reached through the nginx reverse proxy over proxy_network"

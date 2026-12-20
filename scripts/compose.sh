@@ -24,7 +24,7 @@ Stacks: boinc jitsi jumphost monitoring nextcloud proxy watchtower wordpress
 
 Examples:
   ./scripts/compose.sh nextcloud up -d
-  ./scripts/compose.sh proxy run --rm certbot certonly ...
+  ./scripts/compose.sh proxy --profile certbot run --rm certbot certonly ...
 
 The wrapper selects the correct -f set itself (nextcloud always includes its
 local overlay and refuses to run if that file is missing). Do not pass -f,

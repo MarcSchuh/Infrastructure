@@ -39,6 +39,36 @@ def test_docker_socket_mounts_are_read_only(compose_files):
     assert not problems, "\n".join(problems)
 
 
+def test_healthchecks_do_not_discard_metrics_response_body(compose_files):
+    """Healthchecks against /metrics must read the FULL response body.
+
+    ``wget --spider`` reads the headers, then closes without reading the
+    body. Against a metrics endpoint the exporter is still writing the
+    body when the healthcheck closes: the unread receive queue turns the
+    close into an RST and every remaining metric-family write fails with
+    "connection reset by peer" - observed live on 2026-12-20 as ~294
+    error lines per 30s probe on node_exporter (~850k lines/day into
+    Loki). Read the body to /dev/null instead; --spider stays fine on
+    tiny-body endpoints.
+    """
+    problems = []
+    for compose_file in compose_files:
+        for service_name, service in load_services(compose_file).items():
+            healthcheck = service.get("healthcheck") or {}
+            command = healthcheck.get("test")
+            parts = [command] if isinstance(command, str) else (command or [])
+            joined = " ".join(str(p) for p in parts)
+            if "--spider" in joined and "/metrics" in joined:
+                problems.append(
+                    f"{compose_file}: service '{service_name}': healthcheck "
+                    "uses --spider against /metrics - the body is discarded "
+                    "mid-write, flooding the exporter log with "
+                    "connection-reset errors (live incident 2026-12-20); "
+                    "read the full body instead (wget -q -O /dev/null)"
+                )
+    assert not problems, "\n".join(problems)
+
+
 def test_healthchecks_have_test_command(compose_files):
     problems = []
     for compose_file in compose_files:

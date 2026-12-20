@@ -44,10 +44,29 @@ The goal is to demonstrate Infrastructure as Code practices while providing a li
 - Open firewall ports (see Firewall Configuration)
 
 ### Required Docker Plugins
-- Loki logging plugin (required for container logging):
+
+Every stack ships an **active** logging block using the Docker `loki`
+logging driver (issue #82). The driver is not built into Docker - it is a
+host-side **plugin**. Install it **before** creating or recreating any
+stack; without it every `up` aborts with
+`logger: no log driver named 'loki'`:
+
 ```bash
 docker plugin install grafana/loki-docker-driver:latest --alias loki --grant-all-permissions
+docker plugin ls   # loki: ENABLED true, ACTIVE true
 ```
+
+Rollout order when enabling this from scratch or on an existing host:
+1. Start the monitoring stack so Loki listens on `127.0.0.1:3100` (see
+   *Monitoring* below).
+2. Install and enable the `loki` plugin (above).
+3. Only **then** recreate the other stacks (`./scripts/compose.sh <stack> up -d`).
+
+Why loopback and why the order: the logging driver runs in the host dockerd
+context, where container DNS names such as `monitoring_loki` do not resolve.
+Loki is therefore published on `127.0.0.1:3100` only (recorded as a
+`loopback` entry in `docs/port-matrix.yml`, never reachable from the WAN), and
+every compose logging block pushes to `http://localhost:3100/loki/api/v1/push`.
 
 ### Domain Configuration
 Ensure your domain's DNS settings are properly configured to point to your server's IP address.
@@ -86,7 +105,7 @@ Deploy and operate every stack through `scripts/compose.sh` from the repository 
 
 # examples
 ./scripts/compose.sh nextcloud up -d
-./scripts/compose.sh proxy run --rm certbot certonly ...
+./scripts/compose.sh proxy --profile certbot run --rm certbot certonly ...
 ```
 
 The wrapper owns the `-f` file set per stack:
@@ -268,6 +287,7 @@ cp ./proxy/nginx.conf ${NGINX_DATA_DIR}/config
 cp ./proxy/ssl-params.conf ${NGINX_DATA_DIR}/config
 cp ./proxy/security-headers.conf ${NGINX_DATA_DIR}/config
 cp ./proxy/jitsi.conf ${NGINX_DATA_DIR}/config/services-config
+cp ./proxy/status.conf ${NGINX_DATA_DIR}/config/services-config
 ```
 
 3. Set proper permissions:
@@ -322,9 +342,19 @@ export NGINX_DATA_DIR
 
 ## SSL Certificate Setup
 
+> **Note: certbot is a one-shot helper, not a long-running service.** The
+> compose `certbot` service carries the profile `certbot`, so a plain
+> `./scripts/compose.sh proxy up -d` skips it completely (otherwise Docker
+> starts the bare default `certbot` command, which fails with `Exited (1)`).
+> Invoke it **only** with explicit arguments and the profile flag:
+> `./scripts/compose.sh proxy --profile certbot run --rm certbot ...`
+> (initial issuance below, and `proxy/scripts/renew-certificates.sh` for
+> renewal). If an old failed container from a previous bare `up` lingers,
+> remove it once: `docker rm certbot_le`.
+
 1. Obtain SSL certificate (ensure all SSL/HTTPS related code is commented out):
 ```bash
-./scripts/compose.sh proxy run --rm certbot certonly \
+./scripts/compose.sh proxy --profile certbot run --rm certbot certonly \
   --webroot -w /var/www/certbot-challenges \
   -d ${_JITSI_DOMAIN} \
   --email <your-email@example.com> \
@@ -351,7 +381,9 @@ container has access to the Docker daemon. The shipped timer calls
 `proxy/scripts/renew-certificates.sh`, which:
 
 1. renews all certificates via the one-shot certbot service
-   (via `./scripts/compose.sh proxy run --rm certbot renew --webroot ...`),
+   (via `./scripts/compose.sh proxy --profile certbot run --rm certbot renew --webroot ...`;
+   the profile flag matches the `profiles: ["certbot"]` guard in the compose
+   file, so plain `up -d` never runs the helper without args),
 2. restricts `certbot-etc` (ACME account data, private keys) to root,
 3. reloads nginx gracefully (`nginx -t` first, then `nginx -s reload`) - no
    restart, so proxied sites stay available,
@@ -382,6 +414,12 @@ otherwise the container keeps running with its Docker socket mount:
 `docker rm -f certbot_renew` (name from
 `${CERTBOT_RENEW_CONTAINER_NAME:-certbot_renew}`), or run
 `./scripts/compose.sh proxy up -d --remove-orphans`.
+
+**Stale one-shot leftovers:** before the profile guard, a bare
+`docker compose up -d` on the proxy stack started certbot without arguments
+and left a failed `certbot_le` (`Exited (1)`) behind. Remove that stale
+container once with `docker rm certbot_le`; from now on plain `up -d` skips
+the profiled certbot service.
 
 If Docker was deliberately stopped (maintenance, post-incident), the
 scheduled renewal **fails loudly** (`Requisite=docker.service`: the unit
@@ -506,7 +544,7 @@ chmod -R 755 ${NGINX_DATA_DIR}/wordpress
 
 1. Obtain SSL certificate:
 ```bash
-./scripts/compose.sh proxy run --rm certbot certonly -v \
+./scripts/compose.sh proxy --profile certbot run --rm certbot certonly -v \
   --webroot -w /var/www/certbot-challenges \
   -d <wordpress.example.com> \
   --email <your-email@example.com> \
@@ -692,7 +730,7 @@ services:
 
 1. Obtain SSL certificate:
 ```bash
-./scripts/compose.sh proxy run --rm certbot certonly -v \
+./scripts/compose.sh proxy --profile certbot run --rm certbot certonly -v \
   --webroot -w /var/www/certbot-challenges \
   -d <nextcloud.example.com> \
   --email <your-email@example.com> \
@@ -1027,7 +1065,8 @@ Watchtower automatically updates your Docker containers when new versions are av
      - (`WATCHTOWER_ROLLING_RESTART`: Enable rolling restarts (default: true))
 2. Configure update notifications (email, see `watchtower/env.example`):
    - `WATCHTOWER_NOTIFICATION_URL`: shoutrrr SMTP URL, e.g. `smtp://<user>:<password>@<host>:587/?from=<from>&to=<recipient>` - STARTTLS is the default on port 587; percent-encode special characters in user and password (`@` as `%40`); the value may alternatively be a path to a file containing the URL. Leave it empty to disable notifications.
-   - `WATCHTOWER_NOTIFICATION_REPORT`: send a session report; it is only mailed when a run updated or failed containers, so no-op runs stay silent
+   - `WATCHTOWER_NOTIFICATION_REPORT`: send the session report as the notification; by default it is mailed after every run, no-op runs included
+   - `WATCHTOWER_NOTIFICATION_REPORT_SKIP_UNCHANGED`: suppress the session report for runs in which no container needs a notification, so no-op runs stay silent and mail arrives only when a run updated or failed containers
    - `WATCHTOWER_NOTIFICATIONS_DELAY`: seconds between notifications when multiple containers are updated at once
    - `WATCHTOWER_NO_STARTUP_MESSAGE`: suppress the "started" message sent on every container start, so mail arrives only for updated/failed runs; unset it temporarily to use the startup mail as a delivery-path smoke test
 
@@ -1354,53 +1393,241 @@ nc -zv <ssh.example.com> <JUMP_PORT>
 ## Monitoring
 
 Stack components:
-- Loki: Log aggregation and storage
+- Loki: Log aggregation and storage (30 day retention)
 - Prometheus: Metrics collection and storage
-- Grafana: Visualization and dashboards
-- Promtail: Log shipping to Loki
+- Grafana: Visualization, dashboards and provisioned alert rules
+- Promtail: Legacy host log shipper (out of scope here, see issue #34)
 - fail2ban: Security monitoring
 
 ### Setup
 
+The monitoring stack must be started **before** installing the Loki Docker
+plugin and recreating the other stacks (see *Required Docker Plugins*), so
+that Loki is listening on `127.0.0.1:3100`.
+
 1. Create directories:
 ```bash
-mkdir -p ${MONITORING_DATA_DIR}/{prometheus/{config,data},grafana,grafana_logs,loki/{data,config},promtail/config,fail2ban/{jail.d,filter.d,action.d,db}}
+mkdir -p ${MONITORING_DATA_DIR}/{prometheus/{config,data},grafana/provisioning/{datasources,alerting},grafana_logs,loki/{data,config,compactor},promtail/config,fail2ban/{jail.d,filter.d,action.d,db}}
 chmod -R 755 ${MONITORING_DATA_DIR}
 chown -R 65534:65534 ${MONITORING_DATA_DIR}/prometheus/data
 chown -R 10001:10001 ${MONITORING_DATA_DIR}/loki
-chown -R 1000:1000 ${MONITORING_DATA_DIR}/grafana_logs
+chown -R 1000:1000 ${MONITORING_DATA_DIR}/grafana ${MONITORING_DATA_DIR}/grafana_logs
 ```
 
-2. Copy configs:
+2. Copy configs (from the `monitoring` directory):
 ```bash
 cp prometheus.yml ${MONITORING_DATA_DIR}/prometheus/config/
 cp loki-config.yml ${MONITORING_DATA_DIR}/loki/config/
 cp promtail-config.yml ${MONITORING_DATA_DIR}/promtail/config/
+cp -r grafana/provisioning/* ${MONITORING_DATA_DIR}/grafana/provisioning/
 cp grafana-jail.conf ${MONITORING_DATA_DIR}/fail2ban/jail.d/
-cp grafana-filter.conf ${MONITORING_DATA_DIR}/fail2ban/filter.d/
+# fail2ban resolves filters by file name: the jail references `filter = grafana`,
+# so the copy MUST end up as filter.d/grafana.conf (rename on copy).
+cp grafana-filter.conf ${MONITORING_DATA_DIR}/fail2ban/filter.d/grafana.conf
 cp iptables-multiport-docker.conf ${MONITORING_DATA_DIR}/fail2ban/action.d/
 ```
 
-3. Start services:
+3. Configure alert e-mail delivery in `monitoring/.env` (never commit real
+   credentials). The template contains safe placeholders:
+   ```bash
+   GF_SMTP_ENABLED=true
+   GF_SMTP_HOST=smtp.example.com:587
+   GF_SMTP_USER=alerts@example.com
+   GF_SMTP_PASSWORD=<smtp-password>
+   GF_SMTP_FROM_ADDRESS=alerts@example.com
+   GF_SMTP_FROM_NAME=Infrastructure Alerts
+   GF_SERVER_ROOT_URL=https://grafana.example.com
+   ALERT_EMAIL_TO=<recipient@example.com>
+   ```
+   `GF_SMTP_*` configures Grafana's SMTP transport; `ALERT_EMAIL_TO` is the
+   recipient of the provisioned e-mail contact point (`email-alerts`).
+   `GF_SERVER_ROOT_URL` is the public URL used for links inside alert
+   notifications ("View alert"); point it at the reverse-proxy vhost (see
+   `proxy/grafana.conf`) once that is activated.
+
+4. Verify the `loki` plugin is installed and enabled (`docker plugin ls`),
+   then start the stack:
 ```bash
 ./scripts/compose.sh monitoring up -d
 ```
 
+### Centralized container logging (Loki)
+
+All stacks (jitsi, nextcloud, wordpress, proxy, jumphost, watchtower, boinc
+and monitoring) ship an **active** `logging:` block using the `loki` Docker
+logging driver. Every container log therefore lands in Loki with these labels:
+
+- `container_name` = Docker container name (`{{.Name}}`)
+- `service` = stack name (jitsi, nextcloud, wordpress, proxy, jumphost,
+  watchtower, boinc, monitoring) and matching `loki-tenant-id`
+- Loki tenant `loki-tenant-id` = stack name (one log stream partition per stack)
+
+Loki and Promtail themselves keep rotated `json-file` logs (`max-size`/
+`max-file`) on purpose: shipping Loki's own logs back into Loki would create
+a self-feeding log loop. Promtail's host-side config is left untouched
+(follow-up migration to Grafana Alloy is issue #34).
+
+Loki publishes `127.0.0.1:3100` only (loopback, declared in
+`docs/port-matrix.yml`, no UFW/DOCKER-USER rule). The driver runs on the host,
+so every compose file uses `http://localhost:3100/loki/api/v1/push`, never a
+container DNS name.
+
+Retention: `monitoring/loki-config.yml` enables the compactor
+(`retention_enabled: true`) with `limits_config.retention_period: 720h`
+(**30 days**) and a persistent compactor working directory
+(`${MONITORING_DATA_DIR}/loki/compactor` mounted at `/loki/compactor`).
+
+**No healthchecks on loki/promtail (by design):** the official images ship
+neither a shell nor an HTTP client (removed with Loki 3.6.0,
+grafana/loki#20149), so any in-container Docker healthcheck fails
+structurally — both services showed as permanently `unhealthy` while
+actually working. `docker ps` therefore shows a plain `Up` for both.
+Actual health monitoring lives in the alerting pipeline instead: queries
+against a dead Loki trip the `execErrState: Error` (DatasourceError)
+handler of every provisioned rule, and the *log ingestion stalled* rule
+fires when no container log lines arrive within 5 minutes. Note that
+after a restart Loki answers `503 Ingester not ready: waiting for 15s
+after being ready` on `/ready` for ~40 seconds (longer on non-empty
+volumes) — that startup window is normal, not a defect; poll instead of
+assuming a fixed delay.
+
+Verify after rollout:
+```bash
+curl -fsS http://127.0.0.1:3100/ready
+docker plugin ls
+# In Grafana Explore -> Loki: logs appear per stack,
+# e.g. {service="proxy"} or {service="nextcloud"}
+```
+
+### Detection and alerting
+
+Grafana provisioning lives in the repo under
+`monitoring/grafana/provisioning/` (copied to
+`${MONITORING_DATA_DIR}/grafana/provisioning/`, bind-mounted read-only at
+`/etc/grafana/provisioning`):
+
+- `datasources/datasources.yml`: Prometheus (`http://prometheus:9090`) and
+  Loki (`http://loki:3100`) datasources.
+- `alerting/rules.yml`, `contact-points.yml`, `notification-policies.yml`:
+  unified alerting rules delivered via the `email-alerts` contact point.
+
+Provisioned rules:
+1. **fail2ban ban spike** (Loki): more than 5 fail2ban `Ban` log lines in one
+   hour across the monitoring/nextcloud stacks
+   (`{service=~"monitoring|nextcloud"} |= " Ban "`).
+2. **Container restart or disappearance outside the Watchtower window**
+   (Prometheus/cAdvisor): fires when a container started recently
+   (`container_start_time_seconds`) or has not been seen for more than 2
+   minutes (`container_last_seen`) outside the hourly Watchtower window
+   (HH:13:10). The guard suppresses minute-of-hour :13-:18 (the update
+   minute plus the 300s post-recreate window), so it is timezone- and
+   DST-independent; widen the upper bound if sessions drift later than :18.
+3. **Log ingestion stalled** (Loki): fewer than 100 container log lines —
+   or no data at all — from the loki Docker driver across all stacks
+   within 5 minutes (`sum(count_over_time({service=~".+"}[5m]))`,
+   `noDataState: Alerting`, the one rule where NoData firing is the point).
+   This rule is the replacement safety net for the deliberately omitted
+   compose healthchecks on loki/promtail (see *Centralized container
+   logging*). Known gap: it watches the Docker driver pipeline only —
+   promtail's host-log shipping is not covered until the Alloy
+   migration (issue #34).
+
+Live verification / test notification:
+1. In Grafana go to *Alerting -> Contact points -> `email-alerts` -> Test*
+   and send a test notification (requires `GF_SMTP_ENABLED=true` and valid
+   SMTP credentials in `monitoring/.env`).
+2. Trigger each rule once in a safe way, e.g. restart a non-critical
+   container outside the Watchtower window (`docker restart boinc`) or test
+   fail2ban with a documentation IP; confirm the e-mail arrives and resolve
+   the alert.
+
+Follow-ups deliberately **not** hacked into containers (they need host
+journald, which the monitoring stack cannot read): jumphost/host sshd
+authentication failures and successes from untrusted IPs, and systemd units
+in failed state. Those are tracked as a journald-based detection follow-up.
+
 ### Usage
 
-1. Access Grafana: `http://grafana.mydomain.de`
-   - Default login: admin/passwort from the env file
-   - Add Prometheus data source: `http://prometheus:9090`
-   - Add Loki data source: `http://monitoring_loki:3100`
+1. Access Grafana through the reverse proxy (`grafana.<your-domain>`) or
+   locally on `http://127.0.0.1:3000`
+   - Default login: admin/password from the env file
+   - Datasources are provisioned automatically (Prometheus `http://prometheus:9090`,
+     Loki `http://loki:3100`)
 
 3. Security monitoring:
 ```bash
-# Check fail2ban status
-docker exec logging_fail2ban fail2ban-client status grafana
+# Check fail2ban status (monitoring stack fail2ban container)
+docker exec ${FAIL2BAN_CONTAINER_NAME:-monitoring_fail2ban} fail2ban-client status grafana
 
 # View banned IPs
-docker exec logging_fail2ban fail2ban-client status
+docker exec ${FAIL2BAN_CONTAINER_NAME:-monitoring_fail2ban} fail2ban-client status
 ```
+
+### Agent read-only log access (Loki)
+
+Sandboxed agents (Hermes, OpenCode — no shell on the server) can query
+Loki read-only through the Grafana vhost:
+`https://grafana.<your-domain>/loki-readonly/…` (issue #93).
+
+The proxy enforces read-only: nginx whitelists exactly the read endpoints
+(`query`, `query_range`, `labels`, `label/<name>/values`, `series`,
+`index/stats`, `format_query`) and answers `403` for everything else under
+the prefix — `/loki/api/v1/push`, the delete API and admin endpoints never
+reach Loki, even with valid credentials. Loki has no native auth, so the
+proxy adds basic auth; the `loki` service is attached to `proxy_network`
+(`docker-compose.monitoring.yml`) so nginx can resolve it via Docker DNS.
+
+Setup (on the server):
+
+1. Create the htpasswd entry **before** activating the 443 block of
+   `proxy/grafana.conf`. `nginx -t` does *not* validate
+   `auth_basic_user_file`: the nginx *worker* opens the file at request
+   time — a missing file answers 403 on auth requests, an unreadable
+   file 500, while the proxy keeps starting cleanly. The worker runs as
+   UID 101 (`user nginx;` in the official image), so the file must be
+   owned by that UID — `chmod 600` alone would 500 every authenticated
+   request:
+```bash
+PW="$(openssl rand -base64 24)"
+printf 'agent-ro:%s\n' "$(openssl passwd -apr1 "$PW")" \
+  > ${NGINX_DATA_DIR}/config/services-config/loki-readonly.htpasswd
+sudo chown 101:101 ${NGINX_DATA_DIR}/config/services-config/loki-readonly.htpasswd
+sudo chmod 600 ${NGINX_DATA_DIR}/config/services-config/loki-readonly.htpasswd
+# Store $PW in your password manager now; the plaintext is shown only here.
+```
+
+2. Activate the Grafana 443 server block (including the `loki-readonly`
+   locations, see *SSL Configuration*), then test and reload (reload, not
+   restart — no dropped requests, same pattern as the certbot renewal):
+```bash
+docker exec nginx_reverse_proxy nginx -t && \
+  docker exec nginx_reverse_proxy nginx -s reload
+```
+
+3. Verify the security matrix:
+```bash
+# Unauthenticated -> 401
+curl -s -o /dev/null -w '%{http_code}\n' \
+  https://grafana.<your-domain>/loki-readonly/api/v1/labels
+# Authenticated read -> 200
+curl -su "agent-ro:$PW" -o /dev/null -w '%{http_code}\n' \
+  https://grafana.<your-domain>/loki-readonly/api/v1/labels
+# Write endpoint -> 403 (blocked at the proxy, never reaches Loki)
+curl -su "agent-ro:$PW" -o /dev/null -w '%{http_code}\n' -X POST \
+  https://grafana.<your-domain>/loki-readonly/api/v1/push
+```
+
+Agent-side query example (LogQL over the plain HTTP API):
+```bash
+curl -su "agent-ro:$PW" -G \
+  https://grafana.<your-domain>/loki-readonly/api/v1/query_range \
+  --data-urlencode 'query={service="nextcloud"} |= "ERROR"' \
+  --data-urlencode 'limit=50'
+```
+
+Credential discipline: the password never goes into the repo, chat or
+container logs — only into the htpasswd file on the server and the agents'
+secret store.
 
 # BOINC Setup
 
