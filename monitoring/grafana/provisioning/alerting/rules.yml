@@ -150,7 +150,7 @@ groups:
         # HTTP client since Loki 3.6.0 (grafana/loki#20149), so any
         # in-container probe fails structurally and would show both
         # services as permanently unhealthy.
-        noDataState: Alert
+        noDataState: Alerting
         execErrState: Error
         for: 5m
         labels:
