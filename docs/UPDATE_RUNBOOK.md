@@ -1,6 +1,24 @@
 # Update Runbook
 
-Operational notes for certificate renewal and monitoring in this repository.
+Operational notes for certificate renewal, pre-update database backups and
+monitoring in this repository.
+
+## Pre-Update Database Backups
+
+`backup/backup-databases.timer` runs `backup/backup-databases.sh` hourly at
+HH:05:00, 8m10s before the Watchtower window (HH:13:10). It calls the verified
+`nextcloud/backup_db.sh` and `wordpress/backup_db.sh` scripts, gzips the dumps,
+verifies each with `gzip -t` plus `CREATE TABLE` schema and dump-footer checks,
+publishes only verified `.sql.gz` files into `db_backup/` (or `BACKUP_DIR`),
+applies 48h retention and uses `flock` to reject overlapping runs.
+
+Failure semantics: dump/verification errors are logged as `ERROR:` lines and
+fail the systemd unit (`systemctl --failed`, `journalctl -u
+backup-databases.service`); an optional sendmail alert goes to `root`. The
+previous verified dump stays the newest; Watchtower is not hooked or modified.
+Recovery steps per stack (previous image/MariaDB pin in `.env`, restore into
+the pinned series) are documented in the README section "Database Backups and
+Recovery".
 
 ## Certificate Renewal
 
