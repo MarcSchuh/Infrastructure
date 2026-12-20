@@ -77,6 +77,28 @@ Using the root account is generally not recommended, therefore one should create
 
 > **Security Note**: It's highly recommended to disable password authentication for SSH and use only public key authentication.
 
+## Compose Deployment Wrapper
+
+Deploy and operate every stack through `scripts/compose.sh` from the repository root instead of calling `docker compose -f ...` directly:
+
+```bash
+./scripts/compose.sh <stack> <compose-args...>
+
+# examples
+./scripts/compose.sh nextcloud up -d
+./scripts/compose.sh proxy run --rm certbot certonly ...
+```
+
+The wrapper owns the `-f` file set per stack:
+
+- `nextcloud`: `nextcloud/docker-compose.nextcloud.yml` **plus** the required local overlay `nextcloud/docker-compose.nextcloud.local.yml`
+- all other stacks (`boinc`, `jitsi`, `jumphost`, `monitoring`, `proxy`, `watchtower`, `wordpress`): only their `*/docker-compose.<stack>.yml`
+
+It refuses caller-supplied `-f`/`--file`/`-p`/`--project-name`/`--project-directory` options and ignores `COMPOSE_FILE`, so an invocation cannot silently use a different file set.
+
+> [!WARNING]
+> **Nextcloud** requires the local overlay `nextcloud/docker-compose.nextcloud.local.yml` (gitignored, e.g. storage-box volume mounts) on **every** invocation. Starting Nextcloud without it would silently recreate the containers without the overlay volumes and overrides. `scripts/compose.sh` fails safe: if the overlay file is missing, it aborts before calling Docker instead of continuing without it. Create the overlay file (a minimal `services: {}` is enough if no overrides are needed) before deploying Nextcloud.
+
 ## Server Setup
 This section describes the general server setup necessary for then deploying the services like Jitsi, Nextcloud and so on.
 
@@ -278,9 +300,9 @@ Jitsi has to be started first, since this will create the required network. Afte
 export NGINX_DATA_DIR
 ```
 
-2. Start Jitsi services in the jitsi folder:
+2. Start Jitsi services:
 ```bash
-docker compose -f docker-compose.jitsi.yml up -d
+./scripts/compose.sh jitsi up -d
 ```
 
 ## Reverse Proxy Setup
@@ -290,16 +312,16 @@ docker compose -f docker-compose.jitsi.yml up -d
     - Uncomment or add: `include /etc/nginx/services-config/jitsi.conf;`
     - Update the Nginx config for Jitsi under `${NGINX_DATA_DIR}/config/services-config` to have the correct `server_name` (both for port 80 and 443)  
 
-2. Start the Nginx reverse proxy in the proxy folder:
+2. Start the Nginx reverse proxy:
 ```bash
-docker compose -f docker-compose.proxy.yml up -d
+./scripts/compose.sh proxy up -d
 ```
 
 ## SSL Certificate Setup
 
 1. Obtain SSL certificate (ensure all SSL/HTTPS related code is commented out):
 ```bash
-docker compose -f docker-compose.proxy.yml run --rm certbot certonly \
+./scripts/compose.sh proxy run --rm certbot certonly \
   --webroot -w /var/www/certbot-challenges \
   -d ${_JITSI_DOMAIN} \
   --email <your-email@example.com> \
@@ -326,7 +348,7 @@ container has access to the Docker daemon. The shipped timer calls
 `proxy/scripts/renew-certificates.sh`, which:
 
 1. renews all certificates via the one-shot certbot service
-   (`docker compose -f docker-compose.proxy.yml run --rm certbot renew --webroot ...`),
+   (via `./scripts/compose.sh proxy run --rm certbot renew --webroot ...`),
 2. restricts `certbot-etc` (ACME account data, private keys) to root,
 3. reloads nginx gracefully (`nginx -t` first, then `nginx -s reload`) - no
    restart, so proxied sites stay available,
@@ -352,11 +374,11 @@ systemctl status certbot-renew.service
 
 **Migration from the old sidecar:** deploying the new proxy compose file does
 not automatically remove the previous `certbot-renew` sidecar -
-`docker compose up -d` only warns about orphans. Remove it explicitly,
+`./scripts/compose.sh proxy up -d` only warns about orphans. Remove it explicitly,
 otherwise the container keeps running with its Docker socket mount:
 `docker rm -f certbot_renew` (name from
 `${CERTBOT_RENEW_CONTAINER_NAME:-certbot_renew}`), or run
-`docker compose up -d --remove-orphans`.
+`./scripts/compose.sh proxy up -d --remove-orphans`.
 
 If Docker was deliberately stopped (maintenance, post-incident), the
 scheduled renewal **fails loudly** (`Requisite=docker.service`: the unit
@@ -387,9 +409,9 @@ If the password contains spaces, put quoutation marks around it.
 ```bash
 docker ps -a
 ```
-Alternatively, check for example in the jitsi folder all respective containers via:
+Alternatively, check the respective containers via:
 ```bash
-docker compose -f docker-compose.jitsi.yml ps
+./scripts/compose.sh jitsi ps
 ```
 
 2. Test the setup:
@@ -421,10 +443,10 @@ where -t adds timestamps and --tail 100 shows only the last 100 logs.
 
 In case you want to update to a newer version of Jitsi, simply run
 ```bash
-docker compose -f docker-compose.jitsi.yml up -d
+./scripts/compose.sh jitsi up -d
 ```
-in the jitsi folder of the repo.
-For changing the configuration, e.g. allowing guests, change the .env file, source it and then run docker compose again like for the update.
+from the repository root.
+For changing the configuration, e.g. allowing guests, change the .env file, source it and then run the wrapper again like for the update.
 For disabling for example the tile enlargement, go to the `${NGINX_DATA_DIR}/config/services-config/web` folder, open the config file via, e.g., `sudo vim config.js`, add (under video configuration) the line `config.disableTileEnlargement = false;` and restart the jitsi web container via `docker restart jitsi-web`. 
 
 # WordPress Setup
@@ -469,19 +491,19 @@ chmod -R 755 ${NGINX_DATA_DIR}/wordpress
 
 1. Start WordPress services:
 ```bash
-docker compose -f docker-compose.wordpress.yml up -d
+./scripts/compose.sh wordpress up -d
 ```
 
 2. Verify the deployment:
 ```bash
-docker compose -f docker-compose.wordpress.yml ps
+./scripts/compose.sh wordpress ps
 ```
 
 ## SSL Configuration
 
 1. Obtain SSL certificate:
 ```bash
-docker compose -f docker-compose.proxy.yml run --rm certbot certonly -v \
+./scripts/compose.sh proxy run --rm certbot certonly -v \
   --webroot -w /var/www/certbot-challenges \
   -d <wordpress.example.com> \
   --email <your-email@example.com> \
@@ -562,7 +584,7 @@ fi
 
 1. Check container logs:
 ```bash
-docker compose -f docker-compose.wordpress.yml logs
+./scripts/compose.sh wordpress logs
 ```
 
 2. Common issues:
@@ -629,18 +651,15 @@ cp iptables-multiport-docker.conf ${LOCAL_NEXTCLOUD_DATA_DIR}/fail2ban/action.d/
 
 ## Deployment
 
-1. Start Nextcloud services from the nextcloud folder:
+1. Start Nextcloud services from the repository root:
 ```bash
-docker compose -f docker-compose.nextcloud.yml up -d
+./scripts/compose.sh nextcloud up -d
 ```
-If a local overlay exists (see *Local compose overlays* below), include it in **every** invocation:
-```bash
-docker compose -f docker-compose.nextcloud.yml -f docker-compose.nextcloud.local.yml up -d
-```
+The wrapper always passes `nextcloud/docker-compose.nextcloud.yml` **and** the required local overlay `nextcloud/docker-compose.nextcloud.local.yml` (see *Local compose overlays* below), and fails safe if the overlay file is missing.
 
 2. Verify the deployment:
 ```bash
-docker compose -f docker-compose.nextcloud.yml ps
+./scripts/compose.sh nextcloud ps
 ```
 
 ### Local compose overlays (`*.local.yml`)
@@ -649,9 +668,9 @@ Machine-specific compose fragments live in a `*.local.yml` file next to the stac
 
 - They are **gitignored** (`.gitignore`) and **skipped by the test suite** (`tests/conftest.py`): like the `.env` files they are host-local state that exists only on the machine that needs them.
 - Docker Compose **never auto-loads** a custom-named file — an overlay only takes effect when passed explicitly as an additional `-f`. This applies to every subcommand (`up`, `config`, `pull`, …), so always use the same file set.
-- Running `up -d` without the overlay file recreates the stack **without** the overlay's volumes and overrides, silently. If an overlay exists, include it in validation too:
+- Running `up -d` without the overlay file recreates the stack **without** the overlay's volumes and overrides, silently. `scripts/compose.sh` prevents this by owning the file set for every Nextcloud invocation and aborting when `nextcloud/docker-compose.nextcloud.local.yml` is missing. Validate the combined configuration with:
 ```bash
-docker compose -f docker-compose.nextcloud.yml -f docker-compose.nextcloud.local.yml config --quiet
+./scripts/compose.sh nextcloud config --quiet
 ```
 
 Production example — the reference deployment mounts a Hetzner Storage Box (read-write, used as Nextcloud external storage) into the app and cron containers via `nextcloud/docker-compose.nextcloud.local.yml`:
@@ -667,9 +686,9 @@ services:
 
 ## SSL Configuration
 
-1. Obtain SSL certificate by running the proxy folder:
+1. Obtain SSL certificate:
 ```bash
-docker compose -f docker-compose.proxy.yml run --rm certbot certonly -v \
+./scripts/compose.sh proxy run --rm certbot certonly -v \
   --webroot -w /var/www/certbot-challenges \
   -d <nextcloud.example.com> \
   --email <your-email@example.com> \
@@ -827,7 +846,7 @@ docker restart nginx_reverse_proxy
 
 1. Check container logs:
     ```bash
-    docker compose -f docker-compose.nextcloud.yml logs
+    ./scripts/compose.sh nextcloud logs
     ```
 
 2. Common issues:
@@ -904,12 +923,12 @@ Watchtower automatically updates your Docker containers when new versions are av
 
 1. Start Watchtower:
 ```bash
-docker compose -f docker-compose.watchtower.yml up -d
+./scripts/compose.sh watchtower up -d
 ```
 
 2. Verify the deployment:
 ```bash
-docker compose -f docker-compose.watchtower.yml ps
+./scripts/compose.sh watchtower ps
 ```
 
 ## How It Works
@@ -935,7 +954,7 @@ docker compose -f docker-compose.watchtower.yml ps
    - The proxy is the only container holding the socket (read-only mount) and publishes no ports
    - The proxy whitelists only the API sections Watchtower needs: containers (list/inspect/create/rename/remove), start/stop/kill, images (pull/inspect/remove) and network connect/disconnect for recreating multi-network containers
    - Everything else (exec, build, swarm, secrets, auth, volumes, ...) is denied by the proxy
-   - The proxy itself is excluded from Watchtower updates (`com.centurylinklabs.watchtower.enable=false`): stopping it mid-run would abort the update session. Update it manually via `docker compose -f docker-compose.watchtower.yml pull && docker compose -f docker-compose.watchtower.yml up -d`
+   - The proxy itself is excluded from Watchtower updates (`com.centurylinklabs.watchtower.enable=false`): stopping it mid-run would abort the update session. Update it manually via `./scripts/compose.sh watchtower pull && ./scripts/compose.sh watchtower up -d`
    - **Residual risk (deliberate trade-off):** the proxy restricts which API *sections* are reachable, not which *actions* run inside them - with write access enabled (container create/remove, start/stop, image pull), a compromised Watchtower container can still create and start arbitrary containers, including privileged ones. The network isolation (no published ports, proxy network shared with Watchtower only) limits the blast radius; the strict alternative would be monitor-only mode (notifications without applying updates).
 
 4. **Rolling Restarts**:
@@ -946,7 +965,7 @@ docker compose -f docker-compose.watchtower.yml ps
 ## Check Logs
 
 ```bash
-docker compose -f docker-compose.watchtower.yml logs
+./scripts/compose.sh watchtower logs
 ```
 or
 ```bash
@@ -962,9 +981,9 @@ docker logs watchtower
    - If updates fail with `403 Forbidden`, the socket proxy is blocking an API section; check whether a feature needs an additional whitelist entry in `watchtower/docker-compose.watchtower.yml`
    - If rolling restarts fail, check container dependencies
 
-2. Manual update trigger (from the watchtower folder):
+2. Manual update trigger:
 ```bash
-docker compose -f docker-compose.watchtower.yml run --rm watchtower --run-once
+./scripts/compose.sh watchtower run --rm watchtower --run-once
 ```
 
 # Database Backups and Recovery
@@ -1096,7 +1115,7 @@ chmod 600 ${CONFIG_DIR}/.ssh/authorized_keys
 
 5. Start jumphost:
 ```bash
-docker compose -f docker-compose.jumphost.yml up -d
+./scripts/compose.sh jumphost up -d
 ```
 
 ## Client Setup
@@ -1134,12 +1153,12 @@ ssh -p ${JUMP_PORT} YOUR_USER@your-domain.com
 
 1. Check container health:
 ```bash
-docker compose -f docker-compose.jumphost.yml ps
+./scripts/compose.sh jumphost ps
 ```
 
 2. View logs:
 ```bash
-docker compose -f docker-compose.jumphost.yml logs
+./scripts/compose.sh jumphost logs
 ```
 
 ## Troubleshooting
@@ -1191,7 +1210,7 @@ cp iptables-multiport-docker.conf ${MONITORING_DATA_DIR}/fail2ban/action.d/
 
 3. Start services:
 ```bash
-docker compose -f docker-compose.monitoring.yml up -d
+./scripts/compose.sh monitoring up -d
 ```
 
 ### Usage
