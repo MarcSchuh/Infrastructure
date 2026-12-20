@@ -40,6 +40,8 @@ build/
 *.bak
 *.backup
 *~
+# Server-side database dump staging (contains sensitive dumps; see #27/#54)
+db_backup/
 
 # Python test caches
 __pycache__/

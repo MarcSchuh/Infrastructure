@@ -1,0 +1,18 @@
+[Unit]
+Description=Hourly verified database dumps shortly before Watchtower (HH:13:10)
+Documentation=https://github.com/MarcSchuh/Infrastructure/blob/main/docs/UPDATE_RUNBOOK.md
+
+[Timer]
+# Watchtower runs hourly at HH:13:10 (six-field schedule `10 13 * * * *`).
+# Starting at HH:05:00 leaves 8m10s for both dumps, gzip integrity/schema
+# verification and publication before the update window, without a random
+# delay that could push a run across HH:13:10.
+OnCalendar=*-*-* *:05:00
+AccuracySec=1s
+# Hourly job: do not fire a missed run right after boot (it could land inside
+# or right before the next Watchtower window); the next hourly slot covers it.
+Persistent=false
+Unit=backup-databases.service
+
+[Install]
+WantedBy=timers.target

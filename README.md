@@ -966,6 +966,87 @@ docker logs watchtower
 docker compose -f docker-compose.watchtower.yml run --rm watchtower --run-once
 ```
 
+# Database Backups and Recovery
+
+Verified MariaDB dumps for Nextcloud and WordPress run on the **host** via
+`backup/backup-databases.timer` at **HH:05:00 every hour** — 8m10s before the
+Watchtower update window (six-field schedule `10 13 * * * *` = hourly at
+HH:13:10, see `watchtower/env.example`). The host-side systemd job was chosen
+over a compose sidecar because it reuses the existing verified
+`nextcloud/backup_db.sh` / `wordpress/backup_db.sh` scripts (container-internal
+protected credentials file, Nextcloud maintenance mode, dump footer check)
+without giving a container Docker daemon access or placing DB credentials on
+the host. `backup/backup-databases.timer` has no random delay so a run cannot
+drift into the update window, and `Persistent=false` prevents a missed run
+from firing right after boot.
+
+Each run (`backup/backup-databases.sh`):
+
+1. takes `flock` on `$BACKUP_DIR/.backup-databases.lock` and refuses to
+   overlap another active run;
+2. dumps both databases through the existing backup scripts into the staging
+   directory (default: `<repo>/db_backup`, gitignored; override with
+   `BACKUP_DIR`, e.g. `Environment=BACKUP_DIR=/var/backups/db_backup` in the
+   service). This is the directory the pull-based off-site backup collects
+   (#27);
+3. gzips each dump (mode 600) to a temporary `.part` file, verifies it with
+   `gzip -t`, checks that the decompressed stream contains `CREATE TABLE`
+   schema information and ends with the `-- Dump completed on ...` marker,
+   then atomically publishes `<stack>_db_backup_<timestamp>.sql.gz` and
+   removes the uncompressed `.sql`;
+4. removes dump artifacts older than `RETENTION_HOURS` (default `48`) from the
+   staging directory.
+
+Failure semantics: a failed dump, gzip test or schema/footer check logs an
+`ERROR:` line (visible in `journalctl -u backup-databases.service` and as a
+failed unit in `systemctl --failed`; if a local MTA is installed, an alert is
+mailed to `root`), exits non-zero and leaves no unverified or partial
+`.sql.gz` behind. Watchtower is deliberately not modified: the previous
+verified dump remains the newest and the failure stays visible.
+
+Installation (adjust `ExecStart` to your repository checkout path first):
+
+```bash
+sudo cp backup/backup-databases.service backup/backup-databases.timer /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now backup-databases.timer
+```
+
+Verification and manual run:
+
+```bash
+systemctl list-timers backup-databases.timer
+sudo systemctl start backup-databases.service   # run immediately
+journalctl -u backup-databases.service -n 50
+ls -l "${BACKUP_DIR:-./db_backup}"
+./backup/backup-databases.sh                    # manual run from the checkout
+```
+
+## Recovery path per stack
+
+Verify a staged dump before relying on it (`gzip -t <file>.sql.gz`; the
+decompressed last line must be `-- Dump completed on ...`). To use the
+documented restore blocks, decompress it to a mode-600 `.sql` file next to the
+`.sql.gz` (`gzip -dc <file>.sql.gz > <file>.sql`) and remove that `.sql`
+afterwards.
+
+- **Nextcloud**: if an update failed, pin the previous versions in
+  `nextcloud/.env` **before** starting containers:
+  `NEXTCLOUD_VERSION=<previous major>` (Nextcloud cannot skip or downgrade
+  majors) and/or `MARIADB_VERSION=<previous series>` (for example `11.4`).
+  MariaDB has no supported in-place downgrade: start the pinned previous
+  series against an empty/previous data directory and import the dump with
+  the restore block in *Nextcloud Setup -> Maintenance* (it handles
+  maintenance mode and the protected credentials file).
+- **WordPress**: pin the previous image/MariaDB series in `wordpress/.env`
+  (`WORDPRESS_VERSION`, `MARIADB_VERSION` = `13.1`) before recreating the
+  stack, then import the decompressed dump with the restore block in
+  *WordPress Setup -> Maintenance*.
+
+The one-time restore rehearsal (import a dump into a throwaway database/clean
+environment and record the result, #27/#54) is an explicit rollout step for
+the server owner.
+
 # Jumphost Setup
 
 A jumphost provides secure access to devices that are not directly reachable from the internet.
