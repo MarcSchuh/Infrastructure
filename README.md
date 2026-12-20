@@ -151,9 +151,9 @@ remote forward there; external clients reach the backup server through it:
 
 ```text
 backup server (home, behind ISP NAT)
-   -- ssh -R 2223:localhost:22 jumphost@<ssh.example.com> -p 2222 -->
+   -- ssh -R <JUMP_PORT>:localhost:22 jumphost@<ssh.example.com> -p 2222 -->
 jumphost container   (sshd listener on container port JUMP_PORT, published 1:1)
-   <-- ssh -p 2223 ssh-hook@<ssh.example.com>   (from anywhere)
+   <-- ssh -p <JUMP_PORT> ssh-hook@<ssh.example.com>   (from anywhere)
 backup server sshd   (the `ssh-hook` account lives THERE, not on the jumphost)
 ```
 
@@ -167,6 +167,9 @@ Consequences to remember:
   mapping bug.
 - The host key presented on `JUMP_PORT` is the **backup server's**, not
   the jumphost's.
+- The tunnel client must use `-o ExitOnForwardFailure=yes` so a refused
+  remote port bind terminates ssh and lets systemd reconnect; see
+  *Jumphost Setup -> Client Setup* for the hardened unit.
 
 ### Fail2ban Setup (Recommended)
 1. Install fail2ban:
@@ -1109,32 +1112,86 @@ docker compose -f docker-compose.jumphost.yml up -d
 
 ## Client Setup
 
-1. Create systemd service `/etc/systemd/system/ssh-tunnel.service`:
+The tunnel client runs on the backup server (behind NAT) and dials out to the
+jumphost. Two options are essential:
+
+- **`-o ExitOnForwardFailure=yes`** — without it ssh stays connected when the
+  remote port forward cannot be bound (e.g. `Warning: remote port forwarding
+  failed for listen port ...`), leaving the tunnel up but non-functional until
+  someone notices. With it the bind failure exits ssh non-zero and systemd
+  reconnects cleanly.
+- **No ssh-agent** — use a passphrase-less key dedicated to the tunnel (or
+  `-i /path/to/key`); there is no need to wrap ssh in an agent.
+
+Recommended client command:
+
+```bash
+ssh -N -R <JUMP_PORT>:localhost:22 jumphost@<ssh.example.com> -p 2222 -o ExitOnForwardFailure=yes -o ServerAliveInterval=60 -o ServerAliveCountMax=3
+```
+
+1. Create the systemd service `/etc/systemd/system/ssh-tunnel.service` on the
+   backup server (replace `<tunnel-user>`, `<JUMP_PORT>` and the key path as
+   needed; do not launch it through an ssh-agent):
+
 ```ini
 [Unit]
-Description=SSH Tunnel to Jumphost
-After=network.target
+Description=Reverse SSH Tunnel to Jumphost
+Wants=network-online.target
+After=network-online.target
 
 [Service]
 Type=simple
-User=YOUR_USER
-ExecStart=/usr/bin/ssh -o ServerAliveInterval=60 -o ServerAliveCountMax=3 -N -R ${JUMP_PORT}:localhost:22 ${JUMPHOST_USER}@your-domain.com -p ${SSH_PORT}
-Restart=always
+User=<tunnel-user>
+ExecStart=/usr/bin/ssh -N -R <JUMP_PORT>:localhost:22 jumphost@<ssh.example.com> -p 2222 -o ExitOnForwardFailure=yes -o ServerAliveInterval=60 -o ServerAliveCountMax=3
+# Forwarding failures (ExitOnForwardFailure) and network failures exit ssh;
+# Restart=on-failure converts them into a clean reconnect.
+Restart=on-failure
+RestartSec=10
 
 [Install]
 WantedBy=multi-user.target
 ```
 
-2. Enable service:
+2. Enable and start the service:
 ```bash
+sudo systemctl daemon-reload
 sudo systemctl enable --now ssh-tunnel
 ```
 
+3. Verify the tunnel from the jumphost side:
+```bash
+ssh -o BatchMode=yes -p 2222 jumphost@<ssh.example.com> true
+nc -zv <ssh.example.com> <JUMP_PORT>          # listener must exist
+```
+
+### Tunnel Liveness
+
+`systemd` only restarts the client when ssh exits; a tunnel can also be
+*up but unreachable* (e.g. a stale listener or a down port forward). A refused
+connection on `<JUMP_PORT>` is indistinguishable from a down backup host
+without an explicit check, so monitor liveness instead of discovering it during
+a restore:
+
+- **Port probe** from the jumphost side / monitoring host: `nc -zv -w 5
+  <ssh.example.com> <JUMP_PORT>` (or an ssh login probe to the backup server's
+  `ssh-hook` account on that port). `<JUMP_PORT>` is open exactly while the
+  remote forward is bound.
+- **Dead-man's-switch** from the backup server: a periodic outbound report
+  (e.g. via the monitoring stack, see #35) that alerts when expected reports
+  stop arriving — analogous to a pull-backup "last successful sync" check.
+- Locally on the backup server: `systemctl is-active ssh-tunnel` and
+  `journalctl -u ssh-tunnel -g 'remote port forwarding failed'` should show
+  recent reconnects instead of an indefinite silent failure.
+
+Applying this hardened unit to the live tunnel host (backup server) is the
+owner rollout step.
+
 ## Usage
 
-Access remote device:
+Access the backup server through the jumphost's published tunnel port (the
+`ssh-hook` account lives on the backup server, not on the jumphost):
 ```bash
-ssh -p ${JUMP_PORT} YOUR_USER@your-domain.com
+ssh -p <JUMP_PORT> ssh-hook@<ssh.example.com>
 ```
 
 
@@ -1160,11 +1217,11 @@ docker compose -f docker-compose.jumphost.yml logs
 
 2. Connection testing:
 ```bash
-# Test SSH connection
-ssh -p ${SSH_PORT} hook@your-domain.com
+# Test SSH connection to the jumphost
+ssh -p 2222 jumphost@<ssh.example.com>
 
-# Test tunnel port
-nc -zv your-domain.com ${JUMP_PORT}
+# Test tunnel port (only open while the backup-server tunnel is connected)
+nc -zv <ssh.example.com> <JUMP_PORT>
 ```
 
 ## Monitoring
