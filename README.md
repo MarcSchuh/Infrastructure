@@ -31,7 +31,7 @@ This repository provides a comprehensive infrastructure setup using Docker Compo
 - WordPress (Content Management)
 - Nextcloud (File Sharing & Collaboration)
 - Monitoring Stack (Loki, Prometheus, Grafana)
-- Additional utilities (Watchtower, Jumphost)
+- Additional utilities (Watchtower, Jumphost, BOINC)
 
 The goal is to demonstrate Infrastructure as Code practices while providing a lightweight, maintainable solution for self-hosted services.
 
@@ -173,9 +173,9 @@ remote forward there; external clients reach the backup server through it:
 
 ```text
 backup server (home, behind ISP NAT)
-   -- ssh -R 2223:localhost:22 jumphost@<ssh.example.com> -p 2222 -->
+   -- ssh -R <JUMP_PORT>:localhost:22 jumphost@<ssh.example.com> -p 2222 -->
 jumphost container   (sshd listener on container port JUMP_PORT, published 1:1)
-   <-- ssh -p 2223 ssh-hook@<ssh.example.com>   (from anywhere)
+   <-- ssh -p <JUMP_PORT> ssh-hook@<ssh.example.com>   (from anywhere)
 backup server sshd   (the `ssh-hook` account lives THERE, not on the jumphost)
 ```
 
@@ -189,6 +189,9 @@ Consequences to remember:
   mapping bug.
 - The host key presented on `JUMP_PORT` is the **backup server's**, not
   the jumphost's.
+- The tunnel client must use `-o ExitOnForwardFailure=yes` so a refused
+  remote port bind terminates ssh and lets systemd reconnect; see
+  *Jumphost Setup -> Client Setup* for the hardened unit.
 
 ### Fail2ban Setup (Recommended)
 1. Install fail2ban:
@@ -604,6 +607,7 @@ This section describes how to set up Nextcloud with MariaDB, Redis, and fail2ban
 
 ## Prerequisites
 - Docker and Docker Compose installed
+- Docker host sysctl for Redis: persist `vm.overcommit_memory = 1` (e.g. `/etc/sysctl.d/99-redis.conf`, then `sysctl --system`) - without it redis logs a `WARNING Memory overcommit must be enabled!` on every start and an RDB background save can fail under memory pressure
 - Reverse proxy configured:
     - Copy the nextcloud.conf from the proxy folder to `${NGINX_DATA_DIR}/config/services-config`
     - Make it executable: `chmod 755 ${NGINX_DATA_DIR}/config/services-config/nextcloud.conf`
@@ -1063,6 +1067,13 @@ afterwards.
   stack, then import the decompressed dump with the restore block in
   *WordPress Setup -> Maintenance*.
 
+After changing a stack's `MARIADB_VERSION` major series, run `mariadb-upgrade`
+once while the bumped series is up (see *Update Runbook -> After a MariaDB
+major-series change*). Without it the `mysql` system tables keep the previous
+series' schema, `mariadb-dump` aborts on `SHOW PACKAGE STATUS` and the hourly
+backup of that stack fails while the other stack keeps producing verified
+dumps.
+
 The one-time restore rehearsal (import a dump into a throwaway database/clean
 environment and record the result, #27/#54) is an explicit rollout step for
 the server owner.
@@ -1120,32 +1131,86 @@ chmod 600 ${CONFIG_DIR}/.ssh/authorized_keys
 
 ## Client Setup
 
-1. Create systemd service `/etc/systemd/system/ssh-tunnel.service`:
+The tunnel client runs on the backup server (behind NAT) and dials out to the
+jumphost. Two options are essential:
+
+- **`-o ExitOnForwardFailure=yes`** — without it ssh stays connected when the
+  remote port forward cannot be bound (e.g. `Warning: remote port forwarding
+  failed for listen port ...`), leaving the tunnel up but non-functional until
+  someone notices. With it the bind failure exits ssh non-zero and systemd
+  reconnects cleanly.
+- **No ssh-agent** — use a passphrase-less key dedicated to the tunnel (or
+  `-i /path/to/key`); there is no need to wrap ssh in an agent.
+
+Recommended client command:
+
+```bash
+ssh -N -R <JUMP_PORT>:localhost:22 jumphost@<ssh.example.com> -p 2222 -o ExitOnForwardFailure=yes -o ServerAliveInterval=60 -o ServerAliveCountMax=3
+```
+
+1. Create the systemd service `/etc/systemd/system/ssh-tunnel.service` on the
+   backup server (replace `<tunnel-user>`, `<JUMP_PORT>` and the key path as
+   needed; do not launch it through an ssh-agent):
+
 ```ini
 [Unit]
-Description=SSH Tunnel to Jumphost
-After=network.target
+Description=Reverse SSH Tunnel to Jumphost
+Wants=network-online.target
+After=network-online.target
 
 [Service]
 Type=simple
-User=YOUR_USER
-ExecStart=/usr/bin/ssh -o ServerAliveInterval=60 -o ServerAliveCountMax=3 -N -R ${JUMP_PORT}:localhost:22 ${JUMPHOST_USER}@your-domain.com -p ${SSH_PORT}
-Restart=always
+User=<tunnel-user>
+ExecStart=/usr/bin/ssh -N -R <JUMP_PORT>:localhost:22 jumphost@<ssh.example.com> -p 2222 -o ExitOnForwardFailure=yes -o ServerAliveInterval=60 -o ServerAliveCountMax=3
+# Forwarding failures (ExitOnForwardFailure) and network failures exit ssh;
+# Restart=on-failure converts them into a clean reconnect.
+Restart=on-failure
+RestartSec=10
 
 [Install]
 WantedBy=multi-user.target
 ```
 
-2. Enable service:
+2. Enable and start the service:
 ```bash
+sudo systemctl daemon-reload
 sudo systemctl enable --now ssh-tunnel
 ```
 
+3. Verify the tunnel from the jumphost side:
+```bash
+ssh -o BatchMode=yes -p 2222 jumphost@<ssh.example.com> true
+nc -zv <ssh.example.com> <JUMP_PORT>          # listener must exist
+```
+
+### Tunnel Liveness
+
+`systemd` only restarts the client when ssh exits; a tunnel can also be
+*up but unreachable* (e.g. a stale listener or a down port forward). A refused
+connection on `<JUMP_PORT>` is indistinguishable from a down backup host
+without an explicit check, so monitor liveness instead of discovering it during
+a restore:
+
+- **Port probe** from the jumphost side / monitoring host: `nc -zv -w 5
+  <ssh.example.com> <JUMP_PORT>` (or an ssh login probe to the backup server's
+  `ssh-hook` account on that port). `<JUMP_PORT>` is open exactly while the
+  remote forward is bound.
+- **Dead-man's-switch** from the backup server: a periodic outbound report
+  (e.g. via the monitoring stack, see #35) that alerts when expected reports
+  stop arriving — analogous to a pull-backup "last successful sync" check.
+- Locally on the backup server: `systemctl is-active ssh-tunnel` and
+  `journalctl -u ssh-tunnel -g 'remote port forwarding failed'` should show
+  recent reconnects instead of an indefinite silent failure.
+
+Applying this hardened unit to the live tunnel host (backup server) is the
+owner rollout step.
+
 ## Usage
 
-Access remote device:
+Access the backup server through the jumphost's published tunnel port (the
+`ssh-hook` account lives on the backup server, not on the jumphost):
 ```bash
-ssh -p ${JUMP_PORT} YOUR_USER@your-domain.com
+ssh -p <JUMP_PORT> ssh-hook@<ssh.example.com>
 ```
 
 
@@ -1171,11 +1236,11 @@ ssh -p ${JUMP_PORT} YOUR_USER@your-domain.com
 
 2. Connection testing:
 ```bash
-# Test SSH connection
-ssh -p ${SSH_PORT} hook@your-domain.com
+# Test SSH connection to the jumphost
+ssh -p 2222 jumphost@<ssh.example.com>
 
-# Test tunnel port
-nc -zv your-domain.com ${JUMP_PORT}
+# Test tunnel port (only open while the backup-server tunnel is connected)
+nc -zv <ssh.example.com> <JUMP_PORT>
 ```
 
 ## Monitoring
@@ -1228,4 +1293,38 @@ docker exec logging_fail2ban fail2ban-client status grafana
 # View banned IPs
 docker exec logging_fail2ban fail2ban-client status
 ```
+
+# BOINC Setup
+
+Optional stack for contributing idle CPU time to BOINC projects with the
+official `boinc/client` image. Not part of the core reference deployment.
+
+## Prerequisites
+
+- Docker and Docker Compose installed
+- A host directory for BOINC's data (`BOINC_DATA_DIR`, default `/opt/appdata/boinc`)
+
+## Configuration
+
+```bash
+cd boinc
+cp env.example .env
+# Edit .env: set BOINC_GUI_RPC_PASSWORD (protects the client's remote
+# control port - keep it set even for a purely local setup) and your
+# project/account data (BOINC_PROJECTS, BOINC_USERNAME, BOINC_EMAIL,
+# BOINC_PROJECT_KEYS)
+```
+
+Resource limits (`BOINC_MEM_LIM`/`BOINC_CPU_LIM` plus reservations) and the
+image series (`BOINC_VERSION`) are documented in `boinc/env.example`.
+
+## Deployment
+
+```bash
+docker compose -f docker-compose.boinc.yml up -d
+```
+
+No reverse proxy integration: the client has no web UI, it attaches to the
+configured projects on its own and is managed through the container's
+`boinccmd` or a BOINC Account Manager.
 
