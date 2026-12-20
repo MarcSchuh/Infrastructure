@@ -31,7 +31,7 @@ This repository provides a comprehensive infrastructure setup using Docker Compo
 - WordPress (Content Management)
 - Nextcloud (File Sharing & Collaboration)
 - Monitoring Stack (Loki, Prometheus, Grafana)
-- Additional utilities (Watchtower, Jumphost)
+- Additional utilities (Watchtower, Jumphost, BOINC)
 
 The goal is to demonstrate Infrastructure as Code practices while providing a lightweight, maintainable solution for self-hosted services.
 
@@ -582,6 +582,7 @@ This section describes how to set up Nextcloud with MariaDB, Redis, and fail2ban
 
 ## Prerequisites
 - Docker and Docker Compose installed
+- Docker host sysctl for Redis: persist `vm.overcommit_memory = 1` (e.g. `/etc/sysctl.d/99-redis.conf`, then `sysctl --system`) - without it redis logs a `WARNING Memory overcommit must be enabled!` on every start and an RDB background save can fail under memory pressure
 - Reverse proxy configured:
     - Copy the nextcloud.conf from the proxy folder to `${NGINX_DATA_DIR}/config/services-config`
     - Make it executable: `chmod 755 ${NGINX_DATA_DIR}/config/services-config/nextcloud.conf`
@@ -1044,6 +1045,13 @@ afterwards.
   stack, then import the decompressed dump with the restore block in
   *WordPress Setup -> Maintenance*.
 
+After changing a stack's `MARIADB_VERSION` major series, run `mariadb-upgrade`
+once while the bumped series is up (see *Update Runbook -> After a MariaDB
+major-series change*). Without it the `mysql` system tables keep the previous
+series' schema, `mariadb-dump` aborts on `SHOW PACKAGE STATUS` and the hourly
+backup of that stack fails while the other stack keeps producing verified
+dumps.
+
 The one-time restore rehearsal (import a dump into a throwaway database/clean
 environment and record the result, #27/#54) is an explicit rollout step for
 the server owner.
@@ -1209,4 +1217,38 @@ docker exec logging_fail2ban fail2ban-client status grafana
 # View banned IPs
 docker exec logging_fail2ban fail2ban-client status
 ```
+
+# BOINC Setup
+
+Optional stack for contributing idle CPU time to BOINC projects with the
+official `boinc/client` image. Not part of the core reference deployment.
+
+## Prerequisites
+
+- Docker and Docker Compose installed
+- A host directory for BOINC's data (`BOINC_DATA_DIR`, default `/opt/appdata/boinc`)
+
+## Configuration
+
+```bash
+cd boinc
+cp env.example .env
+# Edit .env: set BOINC_GUI_RPC_PASSWORD (protects the client's remote
+# control port - keep it set even for a purely local setup) and your
+# project/account data (BOINC_PROJECTS, BOINC_USERNAME, BOINC_EMAIL,
+# BOINC_PROJECT_KEYS)
+```
+
+Resource limits (`BOINC_MEM_LIM`/`BOINC_CPU_LIM` plus reservations) and the
+image series (`BOINC_VERSION`) are documented in `boinc/env.example`.
+
+## Deployment
+
+```bash
+docker compose -f docker-compose.boinc.yml up -d
+```
+
+No reverse proxy integration: the client has no web UI, it attaches to the
+configured projects on its own and is managed through the container's
+`boinccmd` or a BOINC Account Manager.
 
