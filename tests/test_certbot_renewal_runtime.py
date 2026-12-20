@@ -21,7 +21,7 @@ SCRIPT = REPO_ROOT / "proxy" / "scripts" / "renew-certificates.sh"
 DOCKER_STUB = r"""#!/bin/sh
 echo "docker $*" >> "$DOCKER_STUB_LOG"
 case "$*" in
-    *"compose -f docker-compose.proxy.yml run --rm certbot renew"*)
+    *"compose --profile certbot -f docker-compose.proxy.yml run --rm certbot renew"*)
         if [ "${DOCKER_STUB_RENEW_FAILS:-}" = 1 ]; then
             echo "certbot: renewal failed" >&2
             exit 1
@@ -147,6 +147,7 @@ def test_successful_renewal_reloads_nginx_and_restricts_keys(env):
     assert result.returncode == 0, result.stderr
     log = docker_log(env)
     assert "run --rm certbot renew" in log
+    assert "--profile certbot" in log
     assert "nginx -t" in log
     assert "nginx -s reload" in log
     assert log.index("nginx -t") < log.index("nginx -s reload")

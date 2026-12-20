@@ -77,7 +77,9 @@ timer. It fires daily at 03:00 with `RandomizedDelaySec=30m` and
 The timer starts `proxy/scripts/renew-certificates.sh` as a one-shot service:
 
 1. Renew certificates with `certbot renew` through the one-shot compose
-   service.
+   service (`docker compose --profile certbot -f docker-compose.proxy.yml
+   run --rm certbot renew --webroot ...`; the `certbot` profile keeps plain
+   `up -d` from starting the helper without arguments).
 2. Restrict certificate data with `chmod -R go-rwx` on `certbot-etc`.
 3. Test the nginx configuration with `nginx -t`, then reload gracefully with
    `nginx -s reload`.
