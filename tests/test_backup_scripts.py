@@ -231,8 +231,18 @@ def test_nextcloud_redis_password_is_not_in_argv():
     assert "${REDIS_PASSWORD}" not in text
     assert "$$REDIS_PASSWORD" in text
     assert "umask 077" in text
-    assert "redis-server /tmp/redis.conf" in text
-    assert "gosu redis" in text
+    assert "command -v gosu" in text, "must detect gosu (Debian redis images)"
+    assert "command -v su-exec" in text, (
+        "must detect su-exec (alpine redis images): the compose file pins"
+        " redis:${REDIS_VERSION:-alpine} and redis:alpine ships no gosu"
+    )
+    assert 'exec gosu redis redis-server "$$conf"' in text
+    assert 'exec su-exec redis redis-server "$$conf"' in text
+    assert 'conf="$$(mktemp /tmp/redis-XXXXXX)"' in text, (
+        "a fresh unique conf path per start prevents a leftover mode-600"
+        " redis-owned conf from a previous crashed start blocking the"
+        " bootstrap from writing (observed as a crash loop on live)"
+    )
     assert "chown redis:redis /data" in text, (
         "the bootstrap must chown /data: the image entrypoint only chowns it"
         " when redis-server is argv[0], so a fresh (root-owned) bind mount"

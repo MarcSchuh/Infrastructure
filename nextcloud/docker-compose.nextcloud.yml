@@ -164,13 +164,30 @@ services:
       - -c
       - |
         umask 077
-        printf 'requirepass %s\n' "$$REDIS_PASSWORD" > /tmp/redis.conf
-        chown redis:redis /tmp/redis.conf
+        # Fresh unique conf per start: a leftover conf from a previous
+        # crashed start (mode 600, owned by redis) must never block the
+        # bootstrap - overwrite-permission failures crash-looped live.
+        rm -f /tmp/redis.conf /tmp/redis-?????? 2>/dev/null || true
+        conf="$$(mktemp /tmp/redis-XXXXXX)"
+        printf 'requirepass %s\n' "$$REDIS_PASSWORD" > "$$conf" || {
+          echo "ERROR: cannot write $$conf" >&2
+          exit 1
+        }
+        chown redis:redis "$$conf" 2>/dev/null || true
         # The image entrypoint only chowns /data when redis-server is argv[0];
         # this bootstrap bypasses that, so fix a fresh root-owned bind mount
         # here. Idempotent no-op on the already redis-owned live volume.
         chown redis:redis /data 2>/dev/null || true
-        exec gosu redis redis-server /tmp/redis.conf
+        # Debian-based redis images ship gosu, alpine ones su-exec: detect
+        # whichever exists instead of hardcoding the wrong tool per variant.
+        if command -v gosu >/dev/null 2>&1; then
+          exec gosu redis redis-server "$$conf"
+        elif command -v su-exec >/dev/null 2>&1; then
+          exec su-exec redis redis-server "$$conf"
+        else
+          echo "ERROR: neither gosu nor su-exec in the redis image" >&2
+          exit 1
+        fi
     volumes:
       - ${LOCAL_NEXTCLOUD_DATA_DIR}/redis:/data
     networks:
