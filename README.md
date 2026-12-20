@@ -86,7 +86,7 @@ Deploy and operate every stack through `scripts/compose.sh` from the repository 
 
 # examples
 ./scripts/compose.sh nextcloud up -d
-./scripts/compose.sh proxy run --rm certbot certonly ...
+./scripts/compose.sh proxy --profile certbot run --rm certbot certonly ...
 ```
 
 The wrapper owns the `-f` file set per stack:
@@ -322,9 +322,19 @@ export NGINX_DATA_DIR
 
 ## SSL Certificate Setup
 
+> **Note: certbot is a one-shot helper, not a long-running service.** The
+> compose `certbot` service carries the profile `certbot`, so a plain
+> `./scripts/compose.sh proxy up -d` skips it completely (otherwise Docker
+> starts the bare default `certbot` command, which fails with `Exited (1)`).
+> Invoke it **only** with explicit arguments and the profile flag:
+> `./scripts/compose.sh proxy --profile certbot run --rm certbot ...`
+> (initial issuance below, and `proxy/scripts/renew-certificates.sh` for
+> renewal). If an old failed container from a previous bare `up` lingers,
+> remove it once: `docker rm certbot_le`.
+
 1. Obtain SSL certificate (ensure all SSL/HTTPS related code is commented out):
 ```bash
-./scripts/compose.sh proxy run --rm certbot certonly \
+./scripts/compose.sh proxy --profile certbot run --rm certbot certonly \
   --webroot -w /var/www/certbot-challenges \
   -d ${_JITSI_DOMAIN} \
   --email <your-email@example.com> \
@@ -351,7 +361,9 @@ container has access to the Docker daemon. The shipped timer calls
 `proxy/scripts/renew-certificates.sh`, which:
 
 1. renews all certificates via the one-shot certbot service
-   (via `./scripts/compose.sh proxy run --rm certbot renew --webroot ...`),
+   (via `./scripts/compose.sh proxy --profile certbot run --rm certbot renew --webroot ...`;
+   the profile flag matches the `profiles: ["certbot"]` guard in the compose
+   file, so plain `up -d` never runs the helper without args),
 2. restricts `certbot-etc` (ACME account data, private keys) to root,
 3. reloads nginx gracefully (`nginx -t` first, then `nginx -s reload`) - no
    restart, so proxied sites stay available,
@@ -382,6 +394,12 @@ otherwise the container keeps running with its Docker socket mount:
 `docker rm -f certbot_renew` (name from
 `${CERTBOT_RENEW_CONTAINER_NAME:-certbot_renew}`), or run
 `./scripts/compose.sh proxy up -d --remove-orphans`.
+
+**Stale one-shot leftovers:** before the profile guard, a bare
+`docker compose up -d` on the proxy stack started certbot without arguments
+and left a failed `certbot_le` (`Exited (1)`) behind. Remove that stale
+container once with `docker rm certbot_le`; from now on plain `up -d` skips
+the profiled certbot service.
 
 If Docker was deliberately stopped (maintenance, post-incident), the
 scheduled renewal **fails loudly** (`Requisite=docker.service`: the unit
@@ -506,7 +524,7 @@ chmod -R 755 ${NGINX_DATA_DIR}/wordpress
 
 1. Obtain SSL certificate:
 ```bash
-./scripts/compose.sh proxy run --rm certbot certonly -v \
+./scripts/compose.sh proxy --profile certbot run --rm certbot certonly -v \
   --webroot -w /var/www/certbot-challenges \
   -d <wordpress.example.com> \
   --email <your-email@example.com> \
@@ -692,7 +710,7 @@ services:
 
 1. Obtain SSL certificate:
 ```bash
-./scripts/compose.sh proxy run --rm certbot certonly -v \
+./scripts/compose.sh proxy --profile certbot run --rm certbot certonly -v \
   --webroot -w /var/www/certbot-challenges \
   -d <nextcloud.example.com> \
   --email <your-email@example.com> \
