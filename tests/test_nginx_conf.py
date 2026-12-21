@@ -364,3 +364,41 @@ def test_ssl_params_has_no_obsolete_ocsp_stapling_or_public_resolver():
         "Strict-Transport-Security",
     ):
         assert directive in active, f"ssl-params.conf lost {directive!r}"
+
+
+def test_wordpress_acme_challenge_is_reachable_before_https_redirect():
+    """#29: the HTTP vhost must serve the ACME challenge path *before* any
+    redirect. A server-level ``return 301`` runs in the rewrite phase before
+    location selection and swallows ``/.well-known/acme-challenge/`` too;
+    the redirect belongs inside ``location /`` so certificate issuance can
+    complete."""
+    root = parse_conf((PROXY_DIR / "wordpress.conf").read_text())
+    servers = [scope for scope in root.children if scope.kind == "server"]
+    assert len(servers) == 1, "expected exactly one active HTTP server block"
+    server = servers[0]
+
+    acme = [
+        scope
+        for scope in server.children
+        if scope.kind == "location"
+        and ".well-known/acme-challenge/" in scope.header
+    ]
+    assert len(acme) == 1, "wordpress vhost must define the ACME location"
+    assert "root /var/www/certbot-challenges/;" in acme[0].directives
+
+    assert not [
+        directive
+        for directive in server.directives
+        if directive.startswith("return ")
+    ], "wordpress.conf must not return at server level (breaks ACME)"
+
+    root_locations = [
+        scope
+        for scope in server.children
+        if scope.kind == "location" and scope.header == "location /"
+    ]
+    assert len(root_locations) == 1
+    assert any(
+        directive.startswith("return 301 https://")
+        for directive in root_locations[0].directives
+    ), "the HTTPS redirect must live inside location /"

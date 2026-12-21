@@ -25,6 +25,9 @@ services:
       - REDIS_HOST=${NEXTCLOUD_REDIS_CONTAINER_NAME:-nextcloud_redis}
       - REDIS_HOST_PASSWORD=${REDIS_PASSWORD}
       - PHP_UPLOAD_LIMIT=${PHP_UPLOAD_LIMIT}
+      # Writable fontconfig cache even when the root filesystem is read-only
+      # (fixes "Fontconfig error: No writable cache directories", #100).
+      - XDG_CACHE_HOME=/tmp/.fontconfig-cache
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost/status.php"]
       interval: 30s
@@ -75,6 +78,9 @@ services:
       - domain=${NEXTCLOUD_DOMAIN}
       - DONT_GEN_SSL_CERT=true
       - extra_params=--o:ssl.enable=false --o:ssl.termination=true
+      # Writable fontconfig cache even when the root filesystem is read-only
+      # (fixes "Fontconfig error: No writable cache directories", #100).
+      - XDG_CACHE_HOME=/tmp/.fontconfig-cache
     networks:
       - proxy_network
     expose:
