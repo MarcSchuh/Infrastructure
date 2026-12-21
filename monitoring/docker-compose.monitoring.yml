@@ -206,7 +206,7 @@ services:
     # lives in the alerting pipeline instead: every rule uses
     # execErrState Error (DatasourceError when Loki is down), and the
     # "log ingestion stalled" rule in grafana/provisioning/alerting/rules.yml
-    # fires when no container log lines arrive within 5 minutes.
+    # fires when no container log lines arrive within 1 hour.
     logging:
       driver: "json-file"
       options:
