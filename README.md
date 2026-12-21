@@ -1548,7 +1548,7 @@ actually working. `docker ps` therefore shows a plain `Up` for both.
 Actual health monitoring lives in the alerting pipeline instead: queries
 against a dead Loki trip the `execErrState: Error` (DatasourceError)
 handler of every provisioned rule, and the *log ingestion stalled* rule
-fires when no container log lines arrive within 5 minutes. Note that
+fires when no container log lines arrive within 1 hour. Note that
 after a restart Loki answers `503 Ingester not ready: waiting for 15s
 after being ready` on `/ready` for ~40 seconds (longer on non-empty
 volumes) — that startup window is normal, not a defect; poll instead of
@@ -1585,9 +1585,9 @@ Provisioned rules:
    (HH:13:10). The guard suppresses minute-of-hour :13-:18 (the update
    minute plus the 300s post-recreate window), so it is timezone- and
    DST-independent; widen the upper bound if sessions drift later than :18.
-3. **Log ingestion stalled** (Loki): fewer than 100 container log lines —
+3. **Log ingestion stalled** (Loki): fewer than 50 container log lines —
    or no data at all — from the loki Docker driver across all stacks
-   within 5 minutes (`sum(count_over_time({service=~".+"}[5m]))`,
+   within 1 hour (`sum(count_over_time({service=~".+"}[1h]))`,
    `noDataState: Alerting`, the one rule where NoData firing is the point).
    This rule is the replacement safety net for the deliberately omitted
    compose healthchecks on loki/promtail (see *Centralized container
