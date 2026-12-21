@@ -143,7 +143,7 @@ groups:
         condition: B
         # The one rule where NoData firing IS the point: an empty
         # sum(count_over_time(...)) means the loki Docker driver delivered
-        # no container log lines in 5 minutes - plugin disabled, driver
+        # no container log lines in 1 hour - plugin disabled, driver
         # errors, or Loki not accepting pushes. This rule is the
         # replacement safety net for the deliberately omitted compose
         # healthchecks on loki/promtail: those images ship no shell or
@@ -157,17 +157,17 @@ groups:
           severity: warning
           source: loki
         annotations:
-          summary: No container logs ingested for 5 minutes
+          summary: No container logs ingested for 1 hour
           description: >-
-            Fewer than 100 container log lines arrived in Loki within 5
-            minutes across all stacks, or none at all. Check the loki
+            Fewer than 50 container log lines arrived in Loki within 1
+            hour across all stacks, or none at all. Check the loki
             logging plugin (docker plugin ls, driver ENABLED), recent
             driver errors (docker info | grep -i logging) and the
             monitoring_loki container.
         data:
           - refId: A
             relativeTimeRange:
-              from: 300
+              from: 3600
               to: 0
             datasourceUid: loki
             model:
@@ -175,7 +175,7 @@ groups:
                 type: loki
                 uid: loki
               editorMode: code
-              expr: 'sum(count_over_time({service=~".+"}[5m]))'
+              expr: 'sum(count_over_time({service=~".+"}[1h]))'
               queryType: instant
               refId: A
           - refId: B
@@ -184,7 +184,7 @@ groups:
               conditions:
                 - evaluator:
                     params:
-                      - 100
+                      - 50
                     type: lt
                   operator:
                     type: and
