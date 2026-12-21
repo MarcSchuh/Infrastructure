@@ -198,7 +198,7 @@ def test_grafana_provisioning_files_and_alert_rules():
 
     stall_rule = rules["log-ingestion-stalled"]
     # The one rule where NoData firing IS the point: an empty sum() means
-    # no container log lines arrived via the loki driver in 5 minutes.
+    # no container log lines arrived via the loki driver in 1 hour.
     # Grafana's NoDataState enum is Alerting|NoData|OK|KeepLast - anything
     # else (e.g. "Alert") makes provisioning fail with
     # "unknown NoData state option".
@@ -209,6 +209,8 @@ def test_grafana_provisioning_files_and_alert_rules():
     assert stall_data["datasourceUid"] == "loki"
     stall_expr = str(stall_data["model"]["expr"])
     assert "count_over_time" in stall_expr
+    assert "[1h]" in stall_expr, "stall rule must evaluate a 1 hour window"
+    assert stall_data["relativeTimeRange"]["from"] == 3600
     assert '{service=~".+"}' in stall_expr, (
         "the stall rule must cover all stacks, not a fixed service list"
     )
@@ -218,7 +220,7 @@ def test_grafana_provisioning_files_and_alert_rules():
     ]
     assert evaluators, "stall rule threshold condition missing"
     assert evaluators[0]["type"] == "lt", "stall rule must alert BELOW a floor"
-    assert evaluators[0]["params"] == [100]
+    assert evaluators[0]["params"] == [50]
 
     contacts = yaml.safe_load(
         (PROVISIONING / "alerting" / "contact-points.yml").read_text()
