@@ -1,7 +1,7 @@
 services:
   # Prosody (XMPP server)
   prosody:
-    image: jitsi/prosody:${JITSI_VERSION:-stable}
+    image: jitsi/prosody:${JITSI_VERSION:-stable}@sha256:926c508c0d9198bf9d0b6adb88ce9092461e9a79e2895fb57fe4ef5f44ff3523
     container_name: ${PROSODY_CONTAINER_NAME:-jitsi_prosody}
     restart: ${RESTART_POLICY:-unless-stopped}
     # Internal only: clients reach Prosody through the web container
@@ -24,7 +24,7 @@ services:
 
   # Jicofo (Focus component)
   jicofo:
-    image: jitsi/jicofo:${JITSI_VERSION:-stable}
+    image: jitsi/jicofo:${JITSI_VERSION:-stable}@sha256:1f78fb0c0548ae5efd83a2b488df6aabbae4a70bc6f64c74395b6937b3aceb98
     container_name: ${JICOFO_CONTAINER_NAME:-jitsi_jicofo}
     restart: ${RESTART_POLICY:-unless-stopped}
     depends_on:
@@ -47,7 +47,7 @@ services:
 
   # JVB (Video Bridge)
   jvb:
-    image: jitsi/jvb:${JITSI_VERSION:-stable}
+    image: jitsi/jvb:${JITSI_VERSION:-stable}@sha256:3460de3541a8f96d007b8f2b4681ea8321cae64c17387338eabf776e73cd0f51
     container_name: ${JVB_CONTAINER_NAME:-jitsi_jvb}
     restart: ${RESTART_POLICY:-unless-stopped}
     depends_on:
@@ -78,7 +78,7 @@ services:
 
   # Web (Jitsi Meet web interface)
   web:
-    image: jitsi/web:${JITSI_VERSION:-stable}
+    image: jitsi/web:${JITSI_VERSION:-stable}@sha256:2183593bbbe1b5e27c368e3737efc51915ce7742de93f594e5ca7950c864c233
     container_name: ${WEB_CONTAINER_NAME:-jitsi_web}
     restart: ${RESTART_POLICY:-unless-stopped}
     depends_on:

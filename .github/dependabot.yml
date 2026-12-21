@@ -20,3 +20,21 @@ updates:
       python-test-dependencies:
         patterns:
           - "*"
+  - package-ecosystem: "docker-compose"
+    directories:
+      - "/boinc"
+      - "/jitsi"
+      - "/jumphost"
+      - "/monitoring"
+      - "/nextcloud"
+      - "/proxy"
+      - "/watchtower"
+      - "/wordpress"
+    schedule:
+      interval: "weekly"
+    commit-message:
+      prefix: "chore"
+    groups:
+      docker-images:
+        patterns:
+          - "*"

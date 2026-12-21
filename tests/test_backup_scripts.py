@@ -286,7 +286,8 @@ def test_nextcloud_redis_image_is_series_pinned():
     }
     series_re = re.compile(r"^\d+\.\d+-alpine$")
     fallback = re.fullmatch(
-        r"\$\{REDIS_VERSION:-(?P<default>[^}]+)\}", image.removeprefix("redis:")
+        r"\$\{REDIS_VERSION:-(?P<default>[^}]+)\}(?:@sha256:[0-9a-f]{64})?",
+        image.removeprefix("redis:"),
     )
     assert fallback and series_re.match(fallback["default"]), (
         "redis image must fall back to a major.minor series pin like"

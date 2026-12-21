@@ -1,6 +1,6 @@
 services:
   nextcloud_app:
-    image: nextcloud:${NEXTCLOUD_VERSION:-latest}
+    image: nextcloud:${NEXTCLOUD_VERSION:-latest}@sha256:5595ae2387a168ecb18f68deb26bd6d18da38e10da689a1b229cc74a231a40cc
     container_name: ${NEXTCLOUD_APP_CONTAINER_NAME:-nextcloud_app}
     restart: ${RESTART_POLICY:-unless-stopped}
     env_file:
@@ -42,7 +42,7 @@ services:
         loki-tenant-id: "nextcloud"
 
   nextcloud_whiteboard:
-    image: ghcr.io/nextcloud-releases/whiteboard:release
+    image: ghcr.io/nextcloud-releases/whiteboard:release@sha256:4bcd45436d60ed485d01551a92536b95c84237efdd46af8b36d666f1f51c6442
     container_name: nextcloud_whiteboard
     restart: unless-stopped
     env_file:
@@ -66,7 +66,7 @@ services:
         loki-tenant-id: "nextcloud"
 
   collabora:
-    image: collabora/code:latest
+    image: collabora/code:latest@sha256:4bd55e0ce1d019bd491c661136c69eac51d8e2d0b273ce3d3da33f54f2fc798d
     container_name: collabora
     restart: unless-stopped
     env_file:
@@ -92,7 +92,7 @@ services:
         loki-tenant-id: "nextcloud"
 
   nextcloud_db:
-    image: mariadb:${MARIADB_VERSION}
+    image: mariadb:${MARIADB_VERSION}@sha256:a106fece95d9c406df814614fb6c7922df0687a04b38810c794223e12758eca0
     container_name: ${NEXTCLOUD_DB_CONTAINER_NAME:-nextcloud_db}
     restart: ${RESTART_POLICY:-unless-stopped}
     env_file:
@@ -131,7 +131,7 @@ services:
         loki-tenant-id: "nextcloud"
 
   nextcloud_cron:
-    image: nextcloud:${NEXTCLOUD_VERSION:-latest}
+    image: nextcloud:${NEXTCLOUD_VERSION:-latest}@sha256:5595ae2387a168ecb18f68deb26bd6d18da38e10da689a1b229cc74a231a40cc
     container_name: ${NEXTCLOUD_CRON_CONTAINER_NAME:-nextcloud_cron}
     restart: ${RESTART_POLICY:-unless-stopped}
     networks:
@@ -170,7 +170,7 @@ services:
 
 
   nextcloud_redis:
-    image: redis:${REDIS_VERSION:-8.12-alpine}
+    image: redis:${REDIS_VERSION:-8.12-alpine}@sha256:7c001f908c1ff6b7cb87fabf75dce17abea4de0f4a4a1e26d94a43a7c2a4ddb2
     container_name: ${NEXTCLOUD_REDIS_CONTAINER_NAME:-nextcloud_redis}
     restart: ${RESTART_POLICY:-unless-stopped}
     env_file:
@@ -238,7 +238,7 @@ services:
         loki-tenant-id: "nextcloud"
 
   nextcloud_fail2ban:
-    image: crazymax/fail2ban:${FAIL2BAN_VERSION:-latest}
+    image: crazymax/fail2ban:${FAIL2BAN_VERSION:-latest}@sha256:34a1e5cc4ac7bb2527b806bcf1c3aa7f747db51930540f648521ba927a58c0bc
     container_name: ${NEXTCLOUD_FAIL2BAN_CONTAINER_NAME:-nextcloud_fail2ban}
     restart: ${RESTART_POLICY:-unless-stopped}
     volumes:
